@@ -253,3 +253,22 @@ class ArchiveOptions(unittest.TestCase):
                     self.assertEqual(bool(list(Path(folder).glob('*.txt'))),txt)
                     self.assertEqual(bool(list(Path(folder).glob('*.xml'))),xml)
                     remote.assert_not_called()
+
+class RetryLocal(unittest.TestCase):
+    def test_failed_google_upload(self):
+        p=dict(name='РоялФуд',parent='99',drive='https://drive.google.com/drive/folders/123')
+        c=dict(projects=[p],wiki='https://example.org')
+        j=dict(id='retry',name='a.webm',ext='.webm',project=p['name'],title='Встреча',file='test',date='2026-12-22',verified=True,route=[c['wiki'],p])
+        d=app.DATA/j['id']
+        d.mkdir(exist_ok=True)
+        app.write(d/'text.txt','Пример')
+        app.write(d/'result.json',app.dump(dict(topic='Тема',client='ДиМакс',meeting='22.12.2026',people=[],context=['цель','','',''],summary=['итог'],blocks=[['a','b','c','d']],facts=[],decisions=[],issues=[],tasks=[])))
+        with tempfile.TemporaryDirectory() as folder,patch.dict(app.state,config=c),patch.dict(app.jobs,retry=j),patch.object(app,'wiki',side_effect=[{'space':{'key':'A'}},{'results':[]},{'id':'10'}]),patch.object(app,'attach') as attach,patch.object(app.google,'request') as remote,patch.object(app,'llm') as llm:
+            app.set_local(j['id'],folder)
+            self.assertFalse(list(Path(folder).iterdir()))
+            app.run(j,app.state['config'],'publish')
+            self.assertEqual(j.get('page'),'10',j)
+            self.assertEqual(sorted(f.name for f in Path(folder).iterdir()),['test.txt','test.xml'])
+            attach.assert_called_once()
+            remote.assert_not_called()
+            llm.assert_not_called()
