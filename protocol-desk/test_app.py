@@ -221,3 +221,35 @@ class Review(unittest.TestCase):
         self.assertEqual(o['tasks'][0][2],app.UNKNOWN)
         self.assertEqual(o['issues'][0][2],'Проверить обмен')
         self.assertTrue(all(r[i].strip() for _,r,i in app.slots(o)))
+
+class ArchiveOptions(unittest.TestCase):
+    def test_check_path(self):
+        with tempfile.TemporaryDirectory() as path:
+            app.check_local(path)
+            self.assertEqual(list(Path(path).iterdir()),[])
+            with self.assertRaises(ValueError):app.check_local(str(Path(path)/'missing'))
+
+    def test_legacy(self):
+        self.assertEqual(app.storage({'drive':'G:/Проект'})['mode'],'local')
+        self.assertEqual(app.storage({'drive':'https://drive.google.com/drive/folders/123'})['mode'],'google')
+        self.assertTrue(app.storage({})['attach'])
+        self.assertFalse(app.storage({})['xml'])
+
+    def test_attachments_and_files(self):
+        for mode,txt,xml,attach in [('local',True,False,False),('local',False,True,True),('local',True,True,False),('none',False,False,False),('none',False,False,True)]:
+            with self.subTest(mode=mode,txt=txt,xml=xml,attach=attach), tempfile.TemporaryDirectory() as folder:
+                d=app.DATA/'options'
+                d.mkdir(exist_ok=True)
+                app.write(d/'text.txt','Пример')
+                j=dict(id='options',name='a.webm',ext='.webm',date='2026-12-22',project='Проект')
+                p=dict(name='Проект',parent='919',drive=folder,storage=dict(mode=mode,txt=txt,xml=xml,attach=attach))
+                cfg=dict(projects=[p],model='llama',auto=True,wiki='https://example.org')
+                reply=dict(client='Тест',topic='Тема',meeting='',people=[],context=['цель','','',''],summary=['итог'],blocks=[['a','b','c','d']],facts=[],decisions=[],issues=[],tasks=[])
+                with patch.object(app,'llm',side_effect=[reply,dict(fills=[])]),patch.object(app,'history',return_value=[]),patch.object(app,'wiki',side_effect=[{'space':{'key':'A'}},{'results':[]},{'id':'10'}]) as wiki,patch.object(app,'attach') as send,patch.object(app.google,'request') as remote:
+                    app.run(j,cfg,'new')
+                    self.assertTrue(j.get('page'),j)
+                    self.assertEqual(send.called,attach)
+                    self.assertEqual('ri:attachment' in wiki.call_args.args[-1]['body']['storage']['value'],attach)
+                    self.assertEqual(bool(list(Path(folder).glob('*.txt'))),txt)
+                    self.assertEqual(bool(list(Path(folder).glob('*.xml'))),xml)
+                    remote.assert_not_called()
