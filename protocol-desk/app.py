@@ -231,7 +231,10 @@ def render(o,j,link=''):
     if j['ext']!='.txt' or j.get('record'):
         name=cell(j['name']) if j['ext']!='.txt' else 'Открыть запись'
         src='Запись: '+(f'<a href="{escape(j["record"])}">{name}</a>' if j.get('record') else name)+'<br />'
-    src+=f'Расшифровка: <ac:link><ri:attachment ri:filename="{attachment_name(j)}" /></ac:link>'
+    if j.get('attachEnabled',True):
+        src+=f'Расшифровка: <ac:link><ri:attachment ri:filename="{attachment_name(j)}" /></ac:link>'
+    else:
+        src+='Расшифровка: '+cell(j['name'] if j['ext']=='.txt' else j['file']+'.txt')
     if link:src+=f' · <a href="{escape(link)}">Копия на Google Диске</a>'
     for i,values in [(0,[cell(o['client']),cell(('' if j['project']==OTHER else j['project']+'. ')+o['topic']),cell(o['meeting'] or j['date']),src]),(2,list(map(cell,o['context'])))]:
         need(len(values)==4,'Нужны 4 значения')
@@ -243,6 +246,41 @@ def render(o,j,link=''):
     validate_fragment(xml)
     need(not re.search(r'<td>\s*(?:<br\s*/>)?\s*</td>',xml),'Обнаружена пустая ячейка протокола')
     return xml
+def storage(p):
+    path=p.get('drive','').strip()
+    opts=p.get('storage') or {}
+    mode=opts.get('mode') or ('google' if path.startswith('https://') else 'local' if path else 'none')
+    need(mode in ('local','google','none'),'Выберите способ хранения')
+    return dict(mode=mode,txt=mode!='none' and opts.get('txt',True),xml=mode!='none' and opts.get('xml',True),attach=opts.get('attach',True))
+
+def validate_storage(p):
+    opts=storage(p)
+    if opts['mode']=='none':return opts
+    need(opts['txt'] or opts['xml'],'Выберите TXT, XML или режим «Не сохранять»')
+    path=p.get('drive','').strip()
+    if opts['mode']=='google':
+        need(re.match(r'https://drive\.google\.com/.*folders/[\w-]+',path),'Укажите ссылку на папку Google Drive')
+    else:
+        need(Path(path).is_absolute(),'Укажите полный путь к папке архива')
+    return opts
+
+def check_local(target):
+    import tempfile
+    path=Path(target)
+    need(path.is_absolute() and path.is_dir(),'Папка недоступна. Проверьте путь и подключение диска.')
+    try:
+        with tempfile.NamedTemporaryFile(dir=path,prefix='ProtocolDesk-check-',suffix='.tmp',delete=False) as t:
+            name=Path(t.name)
+        try:
+            with name.open('wb') as f:
+                f.write(b'ProtocolDesk')
+                f.flush()
+                os.fsync(f.fileno())
+            need(name.read_bytes()==b'ProtocolDesk','Не удалось прочитать проверочный файл')
+        finally:name.unlink(missing_ok=True)
+    except OSError as exc:raise ValueError('Не удалось записать или удалить временный файл в '+str(path)+' · '+str(exc)) from None
+    return 'Запись, чтение и удаление проверены. Синхронизацию выполняет клиент диска.'
+
 def archive(target,name,data):
     if target.startswith('https://'):
         with google.lock:return archive_file(target,name,data)
@@ -461,23 +499,28 @@ def publish(j,p,c,d):
     space=info['space']['key']
     matches=wiki(c,'?'+urlencode(dict(spaceKey=space,title=j['title'],expand='ancestors,body.storage')))['results']
     need(not matches,'Страница с таким названием уже есть. Проверьте Confluence.')
-    need(not google.pending or not p['drive'].startswith('https://'),'Дождитесь завершения входа в Google, затем нажмите «Опубликовать».')
-    target='Google Drive' if p['drive'].startswith('https://') else 'Папка архива'
+    opts=validate_storage(p)
+    change(j,attachEnabled=opts['attach'],archived=[])
+    need(not google.pending or opts['mode']!='google','Дождитесь завершения входа в Google, затем нажмите «Опубликовать».')
+    target='Google Drive' if opts['mode']=='google' else 'Папка архива'
     link=''
-    if p['drive'] or not p.get('fallback'):
+    if opts['txt']:
         phase(j,target+' · сохранение TXT')
         link=archive(p['drive'],j['file']+'.txt',read(d/'text.txt'))
+        change(j,archived=['TXT'])
     data=json.loads(read(d/'result.json'))
     finalize_cells(data,j)
     xml=render(data,j,link)
     write(d/'protocol.xml',xml)
-    if p['drive']:
+    if opts['xml']:
         phase(j,target+' · сохранение XML')
         archive(p['drive'],j['file']+'.xml',xml)
+        change(j,archived=j['archived']+['XML'])
     phase(j,'Confluence · публикация страницы')
     page=wiki(c,'',dict(type='page',title=j['title'],space=dict(key=space),ancestors=[dict(id=pid)],body=dict(storage=dict(value=xml,representation='storage'))))
     change(j,page=str(page['id']),attached=False)
-    attach(j,c,d)
+    if opts['attach']:attach(j,c,d)
+    else:change(j,status='Опубликовано')
 def run(j,c,action):
     current.job=j
     d=DATA/j['id']
@@ -507,10 +550,12 @@ def run(j,c,action):
         if action=='publish':
             if not j.get('verified'):
                 need(False,'Сформируйте черновик заново для проверки пропусков в старом протоколе.')
-            need(route==j.get('route'),'Изменились настройки. Сформируйте заново.')
+            previous=j.get('route')
+            need(previous and previous[0]==route[0] and previous[1].get('parent')==p.get('parent') and previous[1].get('name')==p.get('name'),'Изменился проект или родитель. Сформируйте заново.')
+            change(j,route=route)
             publish(j,p,c,d)
             return
-        change(j,status='Подготовка протокола',title='',route=route)
+        change(j,status='Подготовка протокола',title='',route=route,attachEnabled=storage(p)['attach'],archived=[])
         use_history=p.get('parent') and not p.get('fallback')
         if use_history:phase(j,'Confluence · чтение протоколов')
         prev=history(c,p) if use_history else []
@@ -537,7 +582,7 @@ def run(j,c,action):
         write(d/'result.json',dump(o))
         write(d/'protocol.xml',render(o,j))
         change(j,title=title,status='Черновик')
-        if c.get('auto') and action=='new' and date and p.get('parent') and (p.get('drive') or p.get('fallback')):
+        if c.get('auto') and action=='new' and date and p.get('parent') and (p.get('drive') or p.get('fallback') or p.get('storage',{}).get('mode')=='none'):
             publish(j,p,c,d)
     except Exception as e:
         change(j,status='Ошибка',error=j['status']+' · '+str(e)[:350])
@@ -616,12 +661,12 @@ def ingest(stream,size,name,date='',project='',record='',*,watched=False):
         start(jobs[key],'new',{})
     return 'Добавлено в очередь'
 extensions={'.mp4','.mov','.mkv','.webm','.avi','.wav','.mp3','.m4a','.ogg'}
-VERSION='0.8'
+VERSION='0.9'
 OTHER='Без проекта'
 wake=threading.Event()
 schedule={'message':'Проверка отключена','next':0}
 def destination(c):
-    return dict(name=OTHER,parent=c.get('otherParent','').strip(),drive=c.get('otherDrive','').strip(),fallback=True)
+    return dict(name=OTHER,parent=c.get('otherParent','').strip(),drive=c.get('otherDrive','').strip(),storage=c.get('otherStorage',{}),fallback=True)
 def recent(f,st,days,today):
     parsed=detect_date(f.name)
     day=datetime.fromisoformat(parsed).date() if parsed else datetime.fromtimestamp(st.st_mtime).date()
@@ -718,6 +763,7 @@ def persist(x):
         raw=str(cfg.get(key,default))
         need(raw.isdecimal() and int(raw)>0,label+' — введите целое число от 1')
         cfg[key]=int(raw)
+    for dest in cfg['projects']+[destination(cfg)]:validate_storage(dest)
     if cfg.get('otherParent'):parent(cfg['otherParent'])
     if cfg.get('watch'):need(cfg.get('folders','').strip(),'Укажите папки с записями')
     names=[p['name'].strip().casefold() for p in cfg['projects']]
@@ -770,10 +816,10 @@ def diagnose(x):
             if p['parent']:titles.append(get(url+'/rest/api/content/'+parent(p['parent']),h)['title'])
         return 'Confluence · вход выполнен'+(' · доступны страницы '+', '.join(titles) if titles else '')
     if service_name=='Drive':
-        folders=[p['drive'] for p in cfg['projects']+[destination(cfg)] if p.get('drive')]
+        folders=[p['drive'] for p in cfg['projects']+[destination(cfg)] if p.get('drive') and storage(p)['mode']!='none']
         local=[f for f in folders if not f.startswith('https://')]
         for f in local:
-            need(Path(f).is_absolute() and Path(f).is_dir() and os.access(f,os.W_OK),'Нет доступа к папке '+f)
+            check_local(f)
         remote=[f for f in folders if f not in local]
         if not remote and local:return 'Локальные архивы доступны · синхронизацию проверяет клиент Drive'
         manual=creds['GOOGLE_TOKEN']
@@ -828,6 +874,10 @@ class Handler(BaseHTTPRequestHandler):
                     bit_chat(credentials(x)['BITAI_TOKEN'],x['model'],'Reply briefly.','Reply OK')
                     msg='Модель ответила · '+x['model']
                 elif self.path=='/check':msg=diagnose(x)
+                elif self.path=='/check-local':msg=check_local(x['path'])
+                elif self.path=='/archive-folder':
+                    need(os.name=='nt','Проводник доступен в Windows. Вставьте путь вручную.')
+                    msg=choose_folders(False)
                 elif self.path=='/folders':
                     need(os.name=='nt','Проводник доступен в Windows. Вставьте пути вручную.')
                     msg=choose_folders()
