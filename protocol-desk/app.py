@@ -1,4 +1,4 @@
-import os, json, re, secrets, hashlib, subprocess, shutil, threading, time, webbrowser, base64
+import sys, os, json, re, secrets, hashlib, subprocess, shutil, threading, time, webbrowser, base64
 from pathlib import Path
 from datetime import datetime
 from html import escape, unescape
@@ -34,11 +34,11 @@ def need(x,msg):
     return x
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*a): return None
-def api(url,headers,data=None,mime='application/json',raw=False):
+def api(url,headers,data=None,mime='application/json',raw=False,timeout=600):
     need(url.startswith('https://'),'Требуется HTTPS')
     if isinstance(data,dict): data=dump(data).encode()
     req=Request(url,data,{**headers,'Content-Type':mime})
-    with build_opener(NoRedirect()).open(req,timeout=600) as response:
+    with build_opener(NoRedirect()).open(req,timeout=timeout) as response:
         b=response.read()
     return b if raw else json.loads(b)
 def token(k): return need(keys[k],'Введите '+k+' в настройках')
@@ -279,8 +279,90 @@ def watch():
                     with f.open('rb') as stream:ingest(stream,st.st_size,f.name)
                     seen[f]=(sig,True)
             except Exception as e:print('Папка:',e)
+from windows_tools import protect,choose_folders
+from urllib.error import HTTPError,URLError
+startup_warning=''
+if os.name=='nt' and state.get('vault'):
+    try:
+        for k,v in json.loads(protect(base64.b64decode(state['vault']),True)).items():
+            if k in keys and not keys[k]: keys[k]=v
+    except Exception:
+        startup_warning='Windows не смогла прочитать токены. Введите их заново.'
+
+def credentials(x):
+    result=keys.copy()
+    for k in result:
+        if x.get(k):
+            v=x[k].strip()
+            v=re.sub(r'^(?:export\s+)?'+k+r'\s*=\s*','',v).strip('"\'')
+            result[k]=re.sub('^Bearer +','',v,flags=re.I)
+    return result
+
+def persist(x):
+    global startup_warning
+    cfg=x['config']
+    names=[p['name'].strip().casefold() for p in cfg['projects']]
+    need(all(names) and len(names)==len(set(names)),'Укажите уникальные названия проектов')
+    with lock:
+        updated=credentials(x)
+        saved=dict(state,config=cfg)
+        saved.pop('vault',None)
+        if cfg.get('remember'):
+            need(os.name=='nt','Сохранение токенов поддерживается только в Windows')
+            saved['vault']=base64.b64encode(protect(dump(updated).encode())).decode()
+        write(db,dump(saved))
+        state.clear()
+        state.update(saved)
+        keys.update(updated)
+        startup_warning=''
+
+def diagnose(x):
+    cfg=x['config']
+    creds=credentials(x)
+    service_name=x['kind']
+    def get(url,h):
+        try:return api(url,h,timeout=15)
+        except HTTPError as e:
+            reason={401:'проверьте токен и тип входа',403:'недостаточно прав',404:'проверьте адрес и ID',429:'лимит запросов'}.get(e.code,'ошибка сервиса')
+            raise ValueError(f'HTTP {e.code} · {reason}') from None
+        except URLError as e:raise ValueError('Проверьте сеть, VPN и сертификат. '+str(e.reason)) from None
+        except json.JSONDecodeError:raise ValueError('Сервис вернул не JSON. Проверьте адрес API и вход через SSO.') from None
+    if service_name=='Newton':
+        t=need(creds['NEWTON_TOKEN'],'Введите токен Newton')
+        me=get(service(cfg,'bit-auth')+'/me',{'token':t})
+        need(me.get('email'),'Не удалось подтвердить учётную запись Newton')
+        return 'Newton · авторизация подтверждена'
+    if service_name=='Confluence':
+        url=cfg['wiki'].rstrip('/')
+        need(url.startswith('https://'),'Введите адрес Confluence с https://')
+        t=need(creds['CONFLUENCE_TOKEN'],'Введите токен Confluence')
+        h={'Authorization':'Bearer '+t}
+        if cfg.get('email'):h={'Authorization':'Basic '+base64.b64encode((cfg['email']+':'+t).encode()).decode()}
+        me=get(url+'/rest/api/user/current',h)
+        need(me.get('type')!='anonymous' and (me.get('username') or me.get('accountId') or me.get('userKey')),'Не подтверждён вход в Confluence')
+        titles=[]
+        for p in cfg['projects']:
+            if p['parent']:titles.append(get(url+'/rest/api/content/'+parent(p['parent']),h)['title'])
+        return 'Confluence · вход выполнен'+(' · доступны страницы '+', '.join(titles) if titles else '')
+    if service_name=='Drive':
+        folders=[p['drive'] for p in cfg['projects'] if p.get('drive')]
+        local=[f for f in folders if not f.startswith('https://')]
+        for f in local:
+            need(Path(f).is_absolute() and Path(f).is_dir() and os.access(f,os.W_OK),'Нет доступа к папке '+f)
+        remote=[f for f in folders if f not in local]
+        if not remote and local:return 'Локальные архивы доступны · синхронизацию проверяет клиент Drive'
+        h={'Authorization':'Bearer '+need(creds['GOOGLE_TOKEN'],'Введите токен Google или путь к локальному архиву')}
+        get('https://www.googleapis.com/drive/v3/about?fields=user',h)
+        for link in remote:
+            fid=need(re.search(r'/folders/([\w-]+)',link),'Нужна ссылка на папку Drive').group(1)
+            meta=get('https://www.googleapis.com/drive/v3/files/'+fid+'?supportsAllDrives=true&fields=mimeType,capabilities(canAddChildren)',h)
+            need(meta['mimeType']=='application/vnd.google-apps.folder' and meta['capabilities']['canAddChildren'],'В папку нельзя добавлять файлы')
+        return 'Google Drive · вход выполнен, проверено папок '+str(len(folders))
+    raise ValueError('Неизвестный сервис')
+
 nonce=secrets.token_urlsafe(32)
 class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
     def send(self,b,mime='application/json',code=200):
         self.send_response(code)
         self.send_header('Content-Type',mime+'; charset=utf-8')
@@ -289,6 +371,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(b)))
         self.end_headers();self.wfile.write(b)
     def do_GET(self):
+        if self.path=='/favicon.ico':return self.send(b'','image/x-icon',204)
         if self.headers.get('Host')!=host or self.path!='/':return self.send_error(404)
         self.send(read(ROOT/'index.html').replace('NONCE_KEY',nonce).encode(),'text/html')
     def do_POST(self):
@@ -301,15 +384,19 @@ class Handler(BaseHTTPRequestHandler):
                 x=json.loads(self.rfile.read(n))
                 msg='Готово'
                 if self.path=='/state':
-                    with lock:return self.send(dump(dict(config=state['config'],jobs=list(jobs.values())[::-1],keys=[k for k in keys if keys[k]])).encode())
+                    with lock:return self.send(dump(dict(warning=startup_warning,windows=os.name=='nt',config=state['config'],jobs=list(jobs.values())[::-1],keys=[k for k in keys if keys[k]])).encode())
                 if self.path=='/save':
-                    cfg=x['config']
-                    names=[p['name'].strip().casefold() for p in cfg['projects']]
-                    need(all(names) and len(names)==len(set(names)),'Укажите уникальные названия проектов')
-                    with lock:
-                        for k in keys:
-                            if x.get(k):keys[k]=x[k].strip()
-                        state['config']=cfg;save()
+                    persist(x)
+                elif self.path=='/check':msg=diagnose(x)
+                elif self.path=='/folders':
+                    need(os.name=='nt','Проводник доступен в Windows. Вставьте пути вручную.')
+                    msg=choose_folders()
+                elif self.path=='/quit':
+                    need(not any(j.get('busy') for j in jobs.values()),'Дождитесь окончания обработки')
+                    self.send(dump(msg).encode())
+                    self.wfile.flush()
+                    threading.Thread(target=self.server.shutdown,daemon=True).start()
+                    return
                 elif self.path=='/parent':
                     msg=wiki(x['config'],'/'+parent(x['parent']))['title']
                 else:
@@ -324,7 +411,11 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     for j in jobs.values():
         if j.get('busy'):change(j,busy=False,status='Прервано')
-    server=ThreadingHTTPServer(('127.0.0.1',17861),Handler)
+    try:server=ThreadingHTTPServer(('127.0.0.1',17861),Handler)
+    except OSError as err:
+        if err.errno not in (98,10048,48):raise
+        webbrowser.open('http://127.0.0.1:17861/')
+        sys.exit(0)
     host='127.0.0.1:17861'
     threading.Thread(target=watch,daemon=True).start()
     print('http://'+host)
