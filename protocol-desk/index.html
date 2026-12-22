@@ -2,12 +2,22 @@
 <style>
 *{box-sizing:border-box}body{max-width:1120px;margin:36px auto;padding:0 20px;background:#f4f6fa;color:#19273e;font:15px/1.5 system-ui}header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1,h2,h3{margin:5px 0 14px}h1{letter-spacing:-1px}small,label,p{color:#51617b}label{display:grid;gap:5px;font-size:13px;flex:1;min-width:175px}section,article,fieldset,dialog{background:white;border:1px solid #dfe5ec;border-radius:16px;padding:22px;margin:15px 0}fieldset{background:#fafbff}input,select,textarea,button{padding:10px 12px;border:1px solid #ccd5e2;border-radius:8px;font:inherit;color:inherit;background:white;max-width:100%;min-width:0}button{cursor:pointer;font-weight:600}button:hover{border-color:#5440ca;color:#5440ca}.primary{background:#5140bd;color:white;border:0}.primary:hover{color:white;background:#382c93}.row{margin:12px 0;align-items:end}b{color:#5741b8}dialog{margin:auto;max-width:92vw;width:950px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto}#flash{color:#953807;position:sticky;top:0;background:#fff2de;padding:8px;z-index:3}#flash:empty{display:none}article{overflow-wrap:anywhere}input[type=checkbox]{accent-color:#5140bd}table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #ddd;padding:7px;vertical-align:top}#preview{max-height:68vh;overflow:auto}#preview h1{font-size:20px}
 </style>
-<header><h1>Протоколы встреч <small>0.5</small></h1><span id="live">Подключение…</span><button onclick="shutdownApp()">Завершить работу</button><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
+<header><h1>Протоколы встреч <small>0.6</small></h1><span id="live">Подключение…</span><button onclick="shutdownApp()">Завершить работу</button><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
 <div id="mismatch" hidden style="background:#fff1cd;padding:16px">Работает предыдущая версия приложения. Дождитесь окончания обработки, нажмите «Завершить работу» сверху и снова запустите Start.cmd. Простого закрытия вкладки недостаточно.</div><div id="flash"></div>
 <section id="settings" hidden><h2>Подключения</h2><p>Пустое поле оставляет текущий токен. Проверка использует введённые данные без сохранения.</p>
-<div class="row"><label>Портал Newton<input id="portal"></label><label>Токен Newton<input type=password id="NEWTON_TOKEN"></label>
+<h3>Расшифровка видео · Newton</h3><div class="row"><label>Адрес сервиса<input id="portal"></label><label>Токен Newton<input type=password id="NEWTON_TOKEN"></label>
 <label>Распознавание<select id="engine"><option value="diarize">Русский · по спикерам</option><option value="v3">Русский · v3</option><option value="parakeet">Parakeet</option><option value="stereo-v3">АТС · стерео</option></select></label>
-<label>Протокол<select id="model"><option value="llama">llama · локальная</option><option value="gpt4">gpt4 · облачная</option></select></label></div>
+</div>
+<h3>Определение проекта и составление протокола</h3>
+<div class="row"><label>Сервис для текста<select id="provider"><option value="newton">Newton</option><option value="bit">БИТ.AI</option></select></label>
+<label id="newtonChoice">Модель Newton<select id="model"><option value="llama">llama · локальная</option><option value="gpt4">gpt4 · облачная</option></select></label></div>
+<div id="bitPanel" hidden>
+<div class="row"><label>Ключ БИТ.AI<input type="password" id="BITAI_TOKEN" autocomplete="off"></label><button id="reloadModels" onclick="fetchModels()">Загрузить модели</button></div>
+<div class="row"><label>Модель БИТ.AI<select id="catalog"></select></label><label>Идентификатор модели<input id="bitModel" placeholder="Из списка или вручную" autocomplete="off"></label><button id="probeBtn" onclick="testModel()">Проверить модель</button></div>
+<div id="modelInfo" role="status"></div>
+<p>Выбирайте модель для текстового чата. При обработке БИТ.AI получит текст встречи, названия и описания проектов, а для протокола — выдержки из истории выбранного проекта. Расход учитывается по ключу вашего офиса.</p>
+</div>
+<h3>Публикация и архив</h3>
 <div class="row"><label>Confluence · базовый URL<input id="wiki" placeholder="https://company.atlassian.net/wiki"></label><label>Почта для Basic (пусто для PAT)<input id="email"></label><label>Токен Confluence<input id="CONFLUENCE_TOKEN" type=password></label><label>Google OAuth access token<input type=password id="GOOGLE_TOKEN"></label></div>
 <div class="row"><button onclick="checkService(this,'Newton')">Проверить Newton</button><button onclick="checkService(this,'Confluence')">Проверить Confluence</button><button onclick="checkService(this,'Drive')">Проверить Google Drive</button></div><div id="checks"></div>
 <p id="vault"><input type=checkbox id="remember"> Запомнить токены в профиле Windows (DPAPI)</p>
@@ -53,7 +63,46 @@ async function api(path,x={},headers={}){
  if(!r.ok)throw Error(r.status===403?'Обновите вкладку после перезапуска':await r.json())
  return ['text','xml'].includes(path)?r.text():r.json()
 }
-const fields=['wiki','email','portal','engine','model','folders','days','minutes','otherParent','otherDrive','watch','auto','remember'],secrets=['NEWTON_TOKEN','GOOGLE_TOKEN','CONFLUENCE_TOKEN']
+const fields=['provider','bitModel','wiki','email','portal','engine','model','folders','days','minutes','otherParent','otherDrive','watch','auto','remember'],secrets=['BITAI_TOKEN','NEWTON_TOKEN','GOOGLE_TOKEN','CONFLUENCE_TOKEN']
+let available=[],requestId=0
+function fillModels(){
+ const id=bitModel.value.trim()
+ catalog.replaceChildren(new Option('Выберите модель',''))
+ for(const value of available)catalog.add(new Option(value,value))
+ if(id&&available.includes(id))catalog.value=id
+}
+function switchProvider(){
+ const useBit=provider.value==='bit'
+ newtonChoice.style.display=useBit?'none':'grid'
+ bitPanel.hidden=!useBit
+ if(useBit){
+   fillModels()
+   if(!available.length&&($('BITAI_TOKEN').value||$('BITAI_TOKEN').placeholder==='Токен задан'))fetchModels()
+ }
+}
+provider.onchange=switchProvider
+catalog.onchange=()=>{bitModel.value=catalog.value;modelInfo.textContent=''}
+bitModel.oninput=()=>{fillModels();modelInfo.textContent=''}
+$('BITAI_TOKEN').oninput=()=>{requestId++;available=[];fillModels();reloadModels.disabled=false;modelInfo.textContent='Загрузите список для нового ключа'}
+async function fetchModels(){
+ const seq=++requestId
+ reloadModels.disabled=true;modelInfo.textContent='Получаю список моделей по ключу…'
+ try{
+ const result=await api('models',{BITAI_TOKEN:$('BITAI_TOKEN').value})
+ if(seq!==requestId)return
+ available=result;fillModels()
+ modelInfo.textContent='Доступно моделей · '+available.length+(bitModel.value&&!available.includes(bitModel.value)?' · Введённого ID нет в списке. Проверьте выбор.':'')
+ }catch(e){if(seq===requestId)modelInfo.textContent=e.message}
+ finally{if(seq===requestId)reloadModels.disabled=false}
+}
+async function testModel(){
+ const id=bitModel.value.trim()
+ if(!id)return note('Выберите модель БИТ.AI')
+ if(!confirm('Отправить короткий тестовый запрос без данных встречи? Он может расходовать лимит офиса.'))return
+ probeBtn.disabled=true;modelInfo.textContent='Проверяю модель…'
+ try{modelInfo.textContent=await api('probe',{BITAI_TOKEN:$('BITAI_TOKEN').value,model:id})}
+ catch(e){modelInfo.textContent=e.message}finally{probeBtn.disabled=false}
+}
 function add(p={}){
  let el=document.createElement('fieldset')
  el.innerHTML='<div class=row><label>Проект<input value="'+esc(p.name)+'"></label><label>Клиент, процессы, системы, признаки проекта<input value="'+esc(p.aliases)+'"></label></div><div class=row><label>Родитель в Confluence · история и публикация<input value="'+esc(p.parent)+'"></label><button onclick="lookup(this)">Взять название</button><label>Ссылка на папку Drive или путь<input value="'+esc(p.drive)+'"></label><button onclick="this.closest(\'fieldset\').remove()">Удалить</button></div>'
@@ -96,11 +145,11 @@ async function save(){
 function options(v){return '<option value="">Определить автоматически</option>'+[...cfg.projects,...(cfg.otherParent?[{name:'Без проекта'}]:[])].map(p=>'<option '+(p.name===v?'selected':'')+'>'+esc(p.name)+'</option>').join('')}
 async function load(init=false){
  let r=await api('state')
- mismatch.hidden=r.version==='0.5'
+ mismatch.hidden=r.version==='0.6'
  if(!mismatch.hidden){initialized=false;list.replaceChildren();settings.hidden=true;return}
  scanInfo.textContent='Папки · '+r.schedule.message+(r.schedule.next?' · Следующая проверка '+new Date(r.schedule.next*1000).toLocaleString():'')
  items=r.jobs
- if(init){initialized=true;vault.hidden=!r.windows;if(r.warning)note(r.warning);cfg={days:1,minutes:15,...r.config};fields.forEach(k=>$(k)[$(k).type=='checkbox'?'checked':'value']=cfg[k]||'');projects.replaceChildren();cfg.projects.forEach(add);pick.innerHTML=options('');secrets.forEach(k=>$(k).placeholder=r.keys.includes(k)?'Токен задан':'Введите токен');if(!cfg.projects.length)settings.hidden=false}
+ if(init){initialized=true;vault.hidden=!r.windows;if(r.warning)note(r.warning);cfg={provider:'newton',days:1,minutes:15,...r.config};fields.forEach(k=>$(k)[$(k).type=='checkbox'?'checked':'value']=cfg[k]||'');projects.replaceChildren();cfg.projects.forEach(add);pick.innerHTML=options('');secrets.forEach(k=>$(k).placeholder=r.keys.includes(k)?'Токен задан':'Введите токен');if(!cfg.projects.length)settings.hidden=false;switchProvider()}
  if(init||last!==JSON.stringify(items)){last=JSON.stringify(items);draw()}
 }
 media.onchange=async()=>{
@@ -130,6 +179,7 @@ function draw(){
  if(![true,!j.project||j.project==='Без проекта',j.status==='Черновик',j.status==='Ошибка'][filter.selectedIndex])return
  let el=document.createElement('article');el.id=j.id
  el.innerHTML='<header><strong>'+esc(j.title||j.name)+'</strong><b>'+esc(j.status)+'</b></header><p>'+esc(j.project||'Без проекта')+' · '+esc(j.name)+(j.title?' · Прочитано протоколов: '+j.previous:'')+'</p>'
+ if(j.modelUsed){let m=document.createElement('small');m.textContent='Текст · '+j.modelUsed;el.append(m)}
  if(j.reason||j.review){
  const reason=document.createElement('p');reason.textContent=(j.review?'Повторный черновик · ':'')+(j.reason||'');el.append(reason)
  }
