@@ -11,4 +11,4 @@ if not ff.exists():
     temp=ff.with_suffix('.tmp')
     temp.write_bytes(z.read(next(n for n in z.namelist() if n.endswith('.exe') and 'ffmpeg' in n)))
     temp.replace(ff)
-runpy.run_path('app.py',run_name='__main__')
+print('Ready')
