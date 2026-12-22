@@ -11,7 +11,7 @@
 <div class="row"><label>Confluence · базовый URL<input id="wiki" placeholder="https://company.atlassian.net/wiki"></label><label>Почта для Basic (пусто для PAT)<input id="email"></label><label>Токен Confluence<input id="CONFLUENCE_TOKEN" type=password></label><label>Google OAuth access token<input type=password id="GOOGLE_TOKEN"></label></div>
 <div class="row"><button onclick="checkService(this,'Newton')">Проверить Newton</button><button onclick="checkService(this,'Confluence')">Проверить Confluence</button><button onclick="checkService(this,'Drive')">Проверить Google Drive</button></div><div id="checks"></div>
 <p id="vault"><input type=checkbox id="remember"> Запомнить токены в профиле Windows (DPAPI)</p>
-<header><h2>Проекты</h2><button onclick="add()">+ Проект</button></header><div id="projects"></div>
+<header><h2>Проекты</h2><button onclick="add()">+ Проект</button></header><p>Укажите ID или URL родителя. Из его дочерних страниц берём до пяти последних изменённых протоколов. Здесь же создаём новую страницу.</p><div id="projects"></div>
 <h3>Автоматизация</h3><label>Локальные папки с записями, по одной в строке<textarea rows="4" id="folders"></textarea></label><div class="row"><button onclick="browse(this)">Выбрать папки…</button><small>Ctrl или Shift для нескольких папок. Можно добавлять из разных мест.</small></div>
 <p><input type=checkbox id="watch"> Проверять папки каждую минуту и отправлять все найденные записи в Newton</p>
 <p><input type=checkbox id="auto"> Автоматически сохранять и публиковать новые встречи с датой и выбранным проектом</p>
@@ -50,7 +50,7 @@ async function api(path,x={},headers={}){
 const fields=['wiki','email','portal','engine','model','folders','watch','auto','remember'],secrets=['NEWTON_TOKEN','GOOGLE_TOKEN','CONFLUENCE_TOKEN']
 function add(p={}){
  let el=document.createElement('fieldset')
- el.innerHTML='<div class=row><label>Проект<input value="'+esc(p.name)+'"></label><label>Клиент и ключевые фразы через запятую<input value="'+esc(p.aliases)+'"></label></div><div class=row><label>Родитель в Confluence · ID или URL<input value="'+esc(p.parent)+'"></label><button onclick="lookup(this)">Взять название</button><label>Ссылка на папку Drive или путь<input value="'+esc(p.drive)+'"></label><button onclick="this.closest(\'fieldset\').remove()">Удалить</button></div>'
+ el.innerHTML='<div class=row><label>Проект<input value="'+esc(p.name)+'"></label><label>Клиент и ключевые фразы через запятую<input value="'+esc(p.aliases)+'"></label></div><div class=row><label>Родитель в Confluence · история и публикация<input value="'+esc(p.parent)+'"></label><button onclick="lookup(this)">Взять название</button><label>Ссылка на папку Drive или путь<input value="'+esc(p.drive)+'"></label><button onclick="this.closest(\'fieldset\').remove()">Удалить</button></div>'
  projects.append(el)
 }
 function config(){
@@ -93,39 +93,74 @@ async function load(init=false){
  if(init){initialized=true;vault.hidden=!r.windows;if(r.warning)note(r.warning);cfg=r.config;fields.forEach(k=>$(k)[$(k).type=='checkbox'?'checked':'value']=cfg[k]||'');projects.replaceChildren();cfg.projects.forEach(add);pick.innerHTML=options('');secrets.forEach(k=>$(k).placeholder=r.keys.includes(k)?'Токен задан':'Введите токен');if(!cfg.projects.length)settings.hidden=false}
  if(init||last!==JSON.stringify(items)){last=JSON.stringify(items);draw()}
 }
+media.onchange=async()=>{
+ const f=media.files[0];day.value=''
+ if(!f)return
+ const found=await api('date',{name:f.name})
+ if(media.files[0]===f&&!day.value)day.value=found
+}
 async function upload(b){
  let f=media.files[0];if(!f)return note('Выберите файл')
- b.disabled=true;try{note(await api('upload',f,{'X-Info':encodeURIComponent(JSON.stringify([f.name,day.value,pick.value,record.value.trim()]))}));await load()}finally{b.disabled=false}
+ b.disabled=true;b.textContent='Передача файла…';try{note(await api('upload',f,{'X-Info':encodeURIComponent(JSON.stringify([f.name,day.value,pick.value,record.value.trim()]))}));await load()}finally{b.disabled=false;b.textContent='Обработать'}
 }
+function tick(){
+ const t=Math.floor(Date.now()/1000)
+ list.querySelectorAll('[data-since]').forEach(x=>{
+ const elapsed=Math.max(0,t-Number(x.dataset.since)),gap=Math.max(0,t-Number(x.dataset.update))
+ x.textContent='На этапе '+Math.floor(elapsed/60)+' мин '+elapsed%60+' с · обновление '+gap+' с назад'+(gap>90?' · ждём ответа, новых данных пока нет':'')
+ })
+}
+setInterval(tick,1000)
 function draw(){
+ const expanded=new Set([...list.querySelectorAll('details[open]')].map(e=>e.closest('article').id))
+
  let prev={};list.querySelectorAll('article').forEach(el=>{if(el.querySelector('select'))prev[el.id]=[el.querySelector('select').value,el.querySelector('input').value]})
  list.replaceChildren()
  items.forEach(j=>{
  if(![true,!j.project,j.status==='Черновик',j.status==='Ошибка'][filter.selectedIndex])return
  let el=document.createElement('article');el.id=j.id
  el.innerHTML='<header><strong>'+esc(j.title||j.name)+'</strong><b>'+esc(j.status)+'</b></header><p>'+esc(j.project||'Без проекта')+' · '+esc(j.name)+(j.title?' · Прочитано протоколов: '+j.previous:'')+'</p>'
- if(j.error)el.append(j.error)
+ if(j.busy){
+ let box=document.createElement('div')
+ box.innerHTML='<progress></progress> '+esc(j.detail)+' <small data-since="'+Number(j.since)+'" data-update="'+Number(j.updated)+'"></small>'
+ el.append(box)
+ }
+ if(j.hasText){
+ const line=document.createElement('p')
+ line.textContent='✓ Расшифровка сохранена локально'+(j.title?'   ·   ✓ XML готов':'')+(j.page?'   ·   ✓ Страница создана':j.status==='Черновик'?'   ·   Для сохранения в архив и Confluence нажмите «Опубликовать»':'')
+ line.style.color='#186247';el.append(line)
+ }
+ if(j.trace?.length){
+ const logs=document.createElement('details');logs.open=expanded.has(j.id)
+ logs.innerHTML='<summary>Этапы обработки</summary>'+j.trace.map(([t,label],i)=>'<div>'+new Date(t*1000).toLocaleTimeString()+' · '+esc(label)+' '+(i<j.trace.length-1||j.page||j.status==='Черновик'?'✓':j.error?'×':'')+'</div>').join('')
+ el.append(logs)
+ }
+ if(j.error){
+ const line=document.createElement('p');line.style.color='#ab301b'
+ line.textContent=j.error.startsWith('Expecting value:')?'Старая версия не смогла прочитать ответ сервиса. Повторите обработку.':j.error
+ el.append(line)
+ }
  let bar=document.createElement('div');bar.className='row';el.append(bar)
  function btn(t,fn){let b=document.createElement('button');b.textContent=t;b.onclick=fn;bar.append(b)}
  if(!j.busy){
  if(!j.page){
  let s=document.createElement('select'),d=document.createElement('input');s.innerHTML=options(prev[j.id]?.[0]||j.project);d.type='date';d.value=prev[j.id]?.[1]||j.date;bar.append(s,d)
- btn('Сформировать',async()=>{await api('draft',{id:j.id,project:s.value,date:d.value});await load()})
+ btn(j.hasText&&!j.title?'Продолжить с расшифровки':'Сформировать',async()=>{await api('draft',{id:j.id,project:s.value,date:d.value});await load()})
  if(j.title)btn('Опубликовать',async()=>{if(s.value!==j.project||d.value!==j.date)return note('Сначала сформируйте заново');if(confirm('Сохранить TXT и XML в '+j.route[1].drive+' и опубликовать под '+j.route[1].parent+'?')){await api('publish',{id:j.id});await load()}})
  }else btn('Страница '+j.page,()=>window.open(j.route[0]+'/pages/viewpage.action?pageId='+j.page,'_blank','noopener'))
- btn('Расшифровка',()=>show(j,'text'))
- if(j.title){btn('Протокол',()=>show(j,'xml'));btn('Скачать XML',()=>download(j,'xml'));btn('Скачать TXT',()=>download(j,'text'))}
+ if(j.hasText){btn('Расшифровка',()=>show(j,'text'));btn('Скачать TXT',()=>download(j,'text'))}
+ if(j.title){btn('Протокол',()=>show(j,'xml'));btn('Скачать XML',()=>download(j,'xml'))}
  }
  list.append(el)
  })
- if(!list.children.length)list.textContent='Здесь появятся встречи после загрузки.'
+ tick();if(!list.children.length)list.textContent='Здесь появятся встречи после загрузки.'
 }
 async function show(j,k){
  let v=await api(k,{id:j.id});caption.textContent=k==='text'?'Расшифровка':j.title
  if(k==='text'){let pre=document.createElement('pre');pre.textContent=v;preview.replaceChildren(pre)}else preview.innerHTML=v
  modal.showModal()
 }
-async function download(j,k){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([await api(k,{id:j.id})]));a.download=j.file+(k==='text'?'.txt':'.xml');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+async function download(j,k){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([await api(k,{id:j.id})]));a.download=(j.file||j.name.replace(/\.[^.]+$/,''))+(k==='text'?'.txt':'.xml');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 async function refresh(){if(stopped)return;try{await load(!initialized)}catch(e){if(!offline)note(e.message)}finally{if(!stopped)setTimeout(refresh,3000)}}
 refresh()
 </script></html>
