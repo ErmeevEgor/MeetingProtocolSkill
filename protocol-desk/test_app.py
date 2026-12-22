@@ -173,3 +173,22 @@ class Recognition(unittest.TestCase):
             app.run(j,dict(wiki='https://wiki.example.org'),'attach')
             self.assertTrue(j['attached'])
             llm.assert_not_called()
+
+class BitAI(unittest.TestCase):
+    def test_catalog(self):
+        with patch.object(app,'api',return_value={'data':[{'id':'y'},{'id':'x'},{'id':'y'}]}) as request:
+            self.assertEqual(app.bit_models('abc'),['x','y'])
+            self.assertEqual(request.call_args.args[0],'https://api.1bitai.ru/v1/models')
+    def test_isolated_credentials(self):
+        c=dict(provider='bit',bitModel='example-model',model='llama')
+        with patch.dict(app.keys,BITAI_TOKEN='office',NEWTON_TOKEN='speech'),patch.object(app,'api',return_value={'choices':[{'message':{'content':'ok'}}]}) as request:
+            self.assertEqual(app.llm(c,'instruction','source'),'ok')
+            url,h,b=request.call_args.args
+            self.assertEqual(url,'https://api.1bitai.ru/v1/chat/completions')
+            self.assertEqual(h['Authorization'],'Bearer office')
+            self.assertEqual(b['model'],'example-model')
+            self.assertEqual(b['messages'][1]['content'],'source')
+    def test_no_fallback(self):
+        with patch.dict(app.keys,BITAI_TOKEN='',NEWTON_TOKEN='speech'),patch.object(app,'api') as request:
+            with self.assertRaises(ValueError):app.llm(dict(provider='bit',bitModel='test'),'a','b')
+            request.assert_not_called()
