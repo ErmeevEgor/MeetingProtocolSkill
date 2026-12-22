@@ -104,3 +104,42 @@ class Removal(unittest.TestCase):
             self.assertFalse((d/'text.txt').exists())
             self.assertEqual(start.call_count,2)
             app.remove_job(key)
+
+class Automation(unittest.TestCase):
+    def test_calendar(self):
+        from datetime import date
+        day=date(2026,12,22)
+        f=Path('Встреча 21.12.26 18-55-22.webm')
+        self.assertFalse(app.recent(f,None,1,day))
+        self.assertTrue(app.recent(f,None,2,day))
+        self.assertTrue(app.recent(Path('22.12.26.mp4'),None,1,day))
+        self.assertFalse(app.recent(Path('23.12.26.mp4'),None,2,day))
+    def test_same_recording(self):
+        with tempfile.TemporaryDirectory() as root:
+            import datetime
+            f=Path(root)/(datetime.date.today().strftime('%d.%m.%Y')+'.webm')
+            f.write_bytes(b'watched-video')
+            os.utime(f,(time.time()-50,)*2)
+            cfg=dict(folders=root,days=1)
+            with patch.object(app,'start') as start,patch.object(app,'wake') as event:
+                event.wait.return_value=event.is_set.return_value=False
+                seen={}
+                app.scan(cfg,seen)
+                app.scan(cfg,seen)
+                app.scan(cfg,{})
+                self.assertEqual(start.call_count,1)
+                app.remove_job(app.hashlib.sha256(f.read_bytes()).hexdigest())
+                app.scan(cfg,{})
+                self.assertEqual(start.call_count,1)
+    def test_fallback(self):
+        d=app.DATA/'fallback'
+        d.mkdir(exist_ok=True)
+        app.write(d/'text.txt','Внутренняя планёрка')
+        j=dict(id='fallback',date='2026-12-22',name='a.webm',ext='.webm')
+        reply=dict(client='',topic='План работы',meeting='',people=[],context=['цель','','',''],summary=['итог'],blocks=[['a','b','c','d']],facts=[],decisions=[],issues=[],tasks=[])
+        cfg=dict(projects=[],model='llama',auto=True,otherParent='919',wiki='https://example.org')
+        with patch.object(app,'llm',return_value=reply),patch.object(app,'history') as history,patch.object(app,'wiki',side_effect=[{'space':{'key':'A'}},{'results':[]},{'id':'10'}]) as wiki:
+            app.run(j,cfg,'new')
+            self.assertEqual(j['status'],'Опубликовано',j)
+            self.assertEqual(wiki.call_args.args[-1]['ancestors'],[{'id':'919'}])
+            history.assert_not_called()
