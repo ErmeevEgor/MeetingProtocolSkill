@@ -282,10 +282,6 @@ def check_local(target):
     return 'Запись, чтение и удаление проверены. Синхронизацию выполняет клиент диска.'
 
 def archive(target,name,data):
-    if target.startswith('https://'):
-        with google.lock:return archive_file(target,name,data)
-    return archive_file(target,name,data)
-def archive_file(target,name,data):
     if not target.startswith('https://'):
         path=Path(target)
         need(target and path.is_absolute() and path.is_dir(),'Выберите существующую папку архива')
@@ -501,7 +497,6 @@ def publish(j,p,c,d):
     need(not matches,'Страница с таким названием уже есть. Проверьте Confluence.')
     opts=validate_storage(p)
     change(j,attachEnabled=opts['attach'],archived=[])
-    need(not google.pending or opts['mode']!='google','Дождитесь завершения входа в Google, затем нажмите «Опубликовать».')
     target='Google Drive' if opts['mode']=='google' else 'Папка архива'
     link=''
     if opts['txt']:
@@ -661,7 +656,7 @@ def ingest(stream,size,name,date='',project='',record='',*,watched=False):
         start(jobs[key],'new',{})
     return 'Добавлено в очередь'
 extensions={'.mp4','.mov','.mkv','.webm','.avi','.wav','.mp3','.m4a','.ogg'}
-VERSION='0.9'
+VERSION='0.10'
 OTHER='Без проекта'
 wake=threading.Event()
 schedule={'message':'Проверка отключена','next':0}
@@ -718,10 +713,6 @@ def watch():
             schedule.update(message='Проверка отключена',next=0)
             wake.wait()
             continue
-        if google.pending:
-            schedule.update(message='Ожидается вход в Google',next=0)
-            wake.wait(5)
-            continue
         if c.get('provider')=='bit' and not keys['BITAI_TOKEN']:
             schedule.update(message='Ожидается ключ БИТ.AI',next=0)
             wake.wait()
@@ -736,8 +727,8 @@ def watch():
         schedule.update(message=time.strftime('%H:%M:%S')+' · '+message,next=int(time.time()+delay))
         wake.wait(delay)
 from windows_tools import protect,choose_folders
-from drive_auth import DriveLogin,ABOUT
-google=DriveLogin(DATA/'google.dpapi',protect,lambda *a,**kw:api(*a,**kw))
+from drive_auth import DriveToken,ABOUT
+google=DriveToken(lambda *a,**kw:api(*a,**kw))
 from urllib.error import HTTPError,URLError
 startup_warning=''
 if os.name=='nt' and state.get('vault'):
@@ -787,6 +778,25 @@ def persist(x):
         startup_warning=''
         wake.set()
 
+def set_local(key,path):
+    import copy
+    path=path.strip()
+    check_local(path)
+    with lock:
+        j=jobs[key]
+        need(not j.get('busy') and not j.get('page'),'Встреча уже обрабатывается или опубликована')
+        c=copy.deepcopy(state['config'])
+        name=j['project']
+        p=destination(c) if name==OTHER else need(next((v for v in c['projects'] if v['name']==name),None),'Проект не найден')
+        opts=storage(p)
+        if opts['mode']=='none':opts.update(txt=True,xml=True)
+        opts['mode']='local'
+        if name==OTHER:c.update(otherDrive=path,otherStorage=opts)
+        else:p.update(drive=path,storage=opts)
+        write(db,dump(dict(state,config=c)))
+        state['config']=c
+        return dict(path=path,storage=opts)
+
 def diagnose(x):
     cfg=x['config']
     creds=credentials(x)
@@ -816,12 +826,7 @@ def diagnose(x):
             if p['parent']:titles.append(get(url+'/rest/api/content/'+parent(p['parent']),h)['title'])
         return 'Confluence · вход выполнен'+(' · доступны страницы '+', '.join(titles) if titles else '')
     if service_name=='Drive':
-        folders=[p['drive'] for p in cfg['projects']+[destination(cfg)] if p.get('drive') and storage(p)['mode']!='none']
-        local=[f for f in folders if not f.startswith('https://')]
-        for f in local:
-            check_local(f)
-        remote=[f for f in folders if f not in local]
-        if not remote and local:return 'Локальные архивы доступны · синхронизацию проверяет клиент Drive'
+        remote=[p['drive'] for p in cfg['projects']+[destination(cfg)] if storage(p)['mode']=='google' and p.get('drive')]
         manual=creds['GOOGLE_TOKEN']
         user=google.request(ABOUT,manual,timeout=20).get('user',{})
         account=user.get('emailAddress') or user.get('displayName','')
@@ -829,7 +834,7 @@ def diagnose(x):
             fid=need(re.search(r'/folders/([\w-]+)',link),'Нужна ссылка на папку Drive').group(1)
             meta=google.request('https://www.googleapis.com/drive/v3/files/'+fid+'?supportsAllDrives=true&fields=mimeType,capabilities(canAddChildren)',manual,timeout=20)
             need(meta['mimeType']=='application/vnd.google-apps.folder' and meta['capabilities']['canAddChildren'],'В папку нельзя добавлять файлы')
-        return 'Google Drive · '+account+' · проверено папок '+str(len(folders))
+        return 'Google Drive · '+account+' · проверено папок '+str(len(remote))
     raise ValueError('Неизвестный сервис')
 
 nonce=secrets.token_urlsafe(32)
@@ -856,15 +861,9 @@ class Handler(BaseHTTPRequestHandler):
                 x=json.loads(self.rfile.read(n))
                 msg='Готово'
                 if self.path=='/state':
-                    with lock:return self.send(dump(dict(version=VERSION,google=google.info(),schedule=schedule,warning=startup_warning,windows=os.name=='nt',config=state['config'],jobs=list(jobs.values())[::-1],keys=[k for k in keys if keys[k]])).encode())
+                    with lock:return self.send(dump(dict(version=VERSION,schedule=schedule,warning=startup_warning,windows=os.name=='nt',config=state['config'],jobs=list(jobs.values())[::-1],keys=[k for k in keys if keys[k]])).encode())
                 if self.path=='/date':msg=detect_date(x['name'])
-                elif self.path in ('/google-login','/google-forget'):
-                    need(not any(j.get('busy') for j in jobs.values()),'Дождитесь завершения активных задач')
-                    if self.path=='/google-login':
-                        msg=google.begin(x.get('client'),bool(x.get('remember')))
-                    else:
-                        google.forget()
-                        msg='Автоматический вход отключён'
+                elif self.path=='/local-project':msg=set_local(x['id'],x['path'])
                 elif self.path=='/save':
                     persist(x)
                 elif self.path=='/redraft':msg=redraft(jobs[x['id']])
