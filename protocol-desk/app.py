@@ -305,11 +305,37 @@ def run(j,c,action):
 def start(j,action,params):
     with lock:
         need(not j.get('busy') and not j.get('page'),'Задача занята или опубликована')
+        need(jobs.get(j['id']) is j,'Встреча уже удалена')
         if action=='draft':
             change(j,project=params['project'],date=params['date'],title='')
         change(j,busy=True,error='',status='В очереди',since=int(time.time()),updated=int(time.time()),trace=[],detail='')
         pool.submit(run,j,state['config'],action)
-def ingest(stream,size,name,date='',project='',record=''):
+def remove_job(key):
+    with lock:
+        need(re.fullmatch('[a-f0-9]{64}',key) and key in jobs,'Встреча уже удалена или недоступна')
+        need(not jobs[key].get('busy'),'Дождитесь окончания обработки')
+        folder=DATA/key
+        tmp=DATA/('deleting-'+secrets.token_hex(16))
+        if folder.exists():
+            need(not folder.is_symlink() and folder.resolve().parent==DATA.resolve(),'Проверьте папку встречи')
+            folder.rename(tmp)
+        previous=jobs.copy()
+        del jobs[key]
+        ignored=state.setdefault('ignored',{})
+        ignored[key]=True
+        try:save()
+        except Exception:
+            jobs.clear()
+            jobs.update(previous)
+            ignored.pop(key,None)
+            if tmp.exists():tmp.rename(folder)
+            raise
+        if tmp.exists():
+            try:shutil.rmtree(tmp)
+            except OSError:return 'Встреча удалена, но не удалось очистить временную папку '+str(tmp)
+        return 'Встреча удалена. Можно загрузить тот же файл заново.'
+
+def ingest(stream,size,name,date='',project='',record='',*,watched=False):
     ext=Path(name).suffix.lower()
     need(ext in extensions or ext=='.txt','Формат не поддерживается')
     need(not record or record.startswith('https://'),'Ссылка должна начинаться с https://')
@@ -322,12 +348,16 @@ def ingest(stream,size,name,date='',project='',record=''):
             t.write(b);h.update(b);size-=len(b)
     key=h.hexdigest()
     with lock:
+        if watched and key in state.get('ignored',{}):
+            Path(t.name).unlink()
+            return 'Пропущено'
         if key in jobs:
             Path(t.name).unlink()
             return 'Запись уже в списке'
         d=DATA/key
         d.mkdir(exist_ok=True)
         Path(t.name).replace(d/('input'+ext))
+        state.get("ignored",{}).pop(key,None)
         jobs[key]=dict(id=key,name=name,ext=ext,date=date,project=project,record=record)
         start(jobs[key],'new',{})
     return 'Добавлено в очередь'
@@ -349,7 +379,7 @@ def watch():
                     if seen.get(f)!=(sig,False):
                         seen[f]=(sig,False)
                         continue
-                    with f.open('rb') as stream:ingest(stream,st.st_size,f.name)
+                    with f.open('rb') as stream:ingest(stream,st.st_size,f.name,watched=True)
                     seen[f]=(sig,True)
             except Exception as e:print('Папка:',e)
 from windows_tools import protect,choose_folders
@@ -461,6 +491,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path=='/date':msg=detect_date(x['name'])
                 elif self.path=='/save':
                     persist(x)
+                elif self.path=='/remove':msg=remove_job(x['id'])
                 elif self.path=='/check':msg=diagnose(x)
                 elif self.path=='/folders':
                     need(os.name=='nt','Проводник доступен в Windows. Вставьте пути вручную.')
