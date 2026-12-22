@@ -1,0 +1,47 @@
+import os,tempfile,io,time,unittest
+from unittest.mock import patch
+from pathlib import Path
+sandbox=tempfile.TemporaryDirectory()
+os.environ['DESK_DATA']=sandbox.name
+import app
+
+class Flow(unittest.TestCase):
+    def test_pipeline(self):
+        p=dict(name='Тест',aliases='Север',parent='https://example.org/pages/viewpage.action?pageId=123',drive=sandbox.name)
+        c=app.state['config']
+        c.update(projects=[p,dict(name='Юг')],wiki='https://example.org',auto=True)
+        self.assertEqual(app.identify(c,'Север и Юг'),'')
+        self.assertEqual(app.identify(c,'неизвестный'),'')
+        self.assertEqual(app.identify(c,'Север'),'Тест')
+        reply=dict(client='ООО <Тест>',topic='Отбор по заказам',meeting='',people=[],context=['цель','','',''],summary=['тест'],blocks=[['a','b','c','d']],facts=[],decisions=[],issues=[],tasks=[['задача','','','']])
+        calls=[]
+        def wiki(c,path,data=None):
+            calls.append((path,data))
+            if data:return dict(id='456')
+            if 'expand=space' in path:return dict(space={'key':'TEST'})
+            if 'child/page' in path:return dict(results=[dict(title='Протокол 1',version=dict(when='2026'),body=dict(storage=dict(value='Клиент')))])
+            return dict(results=[])
+        with patch.object(app,'wiki',wiki),patch.object(app,'llm',return_value=reply) as llm:
+            b='Встреча Север'.encode()
+            app.ingest(io.BytesIO(b),len(b),'тест 22.12.26.txt')
+            app.pool.submit(lambda:None).result(timeout=5)
+            j=next(iter(app.jobs.values()))
+            self.assertEqual(j['status'],'Опубликовано',j)
+            self.assertIn('Клиент',llm.call_args.args[-1])
+            page=calls[-1][1]
+            self.assertEqual(page['ancestors'],[dict(id='123')])
+            self.assertEqual(page['title'],'Протокол от 22.12.2026. Отбор по заказам')
+            xml=page['body']['storage']['value']
+            self.assertEqual(xml.count('<h1>'),9)
+            self.assertIn('&lt;Тест&gt;',xml)
+            self.assertTrue(list(Path(sandbox.name).glob('*.txt')))
+            self.assertTrue(list(Path(sandbox.name).glob('*.xml')))
+            self.assertIn('уже',app.ingest(io.BytesIO(b),len(b),'дубль.txt'))
+    def test_audio(self):
+        d=Path(sandbox.name)
+        (d/'input.wav').write_bytes(b'test')
+        with patch.dict(app.keys,NEWTON_TOKEN='fake'), patch.object(app,'poll'), patch.object(app,'api',side_effect=[dict(task_id='1'),b'[{"speaker":"A","start":1,"text":"OK"}]']):
+            self.assertIn('A [1]: OK',app.audio(dict(ext='.wav'),app.state['config'],d))
+    def test_drive(self):
+        with patch.dict(app.keys,GOOGLE_TOKEN='fake'), patch.object(app,'api',side_effect=[dict(files=[]),dict(id='abc')]):
+            self.assertIn('/abc/view',app.archive('https://drive.google.com/drive/folders/123','test.txt','text'))
