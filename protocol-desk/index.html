@@ -2,7 +2,7 @@
 <style>
 *{box-sizing:border-box}body{max-width:1120px;margin:36px auto;padding:0 20px;background:#f4f6fa;color:#19273e;font:15px/1.5 system-ui}header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1,h2,h3{margin:5px 0 14px}h1{letter-spacing:-1px}small,label,p{color:#51617b}label{display:grid;gap:5px;font-size:13px;flex:1;min-width:175px}section,article,fieldset,dialog{background:white;border:1px solid #dfe5ec;border-radius:16px;padding:22px;margin:15px 0}fieldset{background:#fafbff}input,select,textarea,button{padding:10px 12px;border:1px solid #ccd5e2;border-radius:8px;font:inherit;color:inherit;background:white;max-width:100%;min-width:0}button{cursor:pointer;font-weight:600}button:hover{border-color:#5440ca;color:#5440ca}.primary{background:#5140bd;color:white;border:0}.primary:hover{color:white;background:#382c93}.row{margin:12px 0;align-items:end}b{color:#5741b8}dialog{margin:auto;max-width:92vw;width:950px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto}#flash{color:#953807;position:sticky;top:0;background:#fff2de;padding:8px;z-index:3}#flash:empty{display:none}article{overflow-wrap:anywhere}input[type=checkbox]{accent-color:#5140bd}table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #ddd;padding:7px;vertical-align:top}#preview{max-height:68vh;overflow:auto}#preview h1{font-size:20px}
 </style>
-<header><h1>Протоколы встреч <small>0.6</small></h1><span id="live">Подключение…</span><button onclick="shutdownApp()">Завершить работу</button><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
+<header><h1>Протоколы встреч <small>0.7</small></h1><span id="live">Подключение…</span><button onclick="shutdownApp()">Завершить работу</button><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
 <div id="mismatch" hidden style="background:#fff1cd;padding:16px">Работает предыдущая версия приложения. Дождитесь окончания обработки, нажмите «Завершить работу» сверху и снова запустите Start.cmd. Простого закрытия вкладки недостаточно.</div><div id="flash"></div>
 <section id="settings" hidden><h2>Подключения</h2><p>Пустое поле оставляет текущий токен. Проверка использует введённые данные без сохранения.</p>
 <h3>Расшифровка видео · Newton</h3><div class="row"><label>Адрес сервиса<input id="portal"></label><label>Токен Newton<input type=password id="NEWTON_TOKEN"></label>
@@ -105,7 +105,7 @@ async function testModel(){
 }
 function add(p={}){
  let el=document.createElement('fieldset')
- el.innerHTML='<div class=row><label>Проект<input value="'+esc(p.name)+'"></label><label>Клиент, процессы, системы, признаки проекта<input value="'+esc(p.aliases)+'"></label></div><div class=row><label>Родитель в Confluence · история и публикация<input value="'+esc(p.parent)+'"></label><button onclick="lookup(this)">Взять название</button><label>Ссылка на папку Drive или путь<input value="'+esc(p.drive)+'"></label><button onclick="this.closest(\'fieldset\').remove()">Удалить</button></div>'
+ el.innerHTML='<div class=row><label>Проект<input value="'+esc(p.name)+'"></label><label>Клиент и признаки проекта через запятую<input value="'+esc(p.aliases)+'"></label></div><div class=row><label>Родитель в Confluence · история и публикация<input value="'+esc(p.parent)+'"></label><button onclick="lookup(this)">Взять название</button><label>Ссылка на папку Drive или путь<input value="'+esc(p.drive)+'"></label><button onclick="this.closest(\'fieldset\').remove()">Удалить</button></div>'
  projects.append(el)
 }
 function config(){
@@ -145,7 +145,7 @@ async function save(){
 function options(v){return '<option value="">Определить автоматически</option>'+[...cfg.projects,...(cfg.otherParent?[{name:'Без проекта'}]:[])].map(p=>'<option '+(p.name===v?'selected':'')+'>'+esc(p.name)+'</option>').join('')}
 async function load(init=false){
  let r=await api('state')
- mismatch.hidden=r.version==='0.6'
+ mismatch.hidden=r.version==='0.7'
  if(!mismatch.hidden){initialized=false;list.replaceChildren();settings.hidden=true;return}
  scanInfo.textContent='Папки · '+r.schedule.message+(r.schedule.next?' · Следующая проверка '+new Date(r.schedule.next*1000).toLocaleString():'')
  items=r.jobs
@@ -170,10 +170,40 @@ function tick(){
  })
 }
 setInterval(tick,1000)
+function suggestTags(el,j){
+ if(j.matches?.length){
+ const p=document.createElement('p');p.textContent='Совпадения в записи · '+j.matches.join(' / ');el.append(p)
+ }
+ if(j.unknown?.length){
+ const p=document.createElement('p')
+ const names={people:['Сторона','Должность','ФИО'],tasks:['Задача','Ожидаемый результат','Срок','Ответственный'],issues:['Тип','Вопрос','Что требуется для закрытия']}
+ const labels={people:'Участники',tasks:'Задачи',issues:'Открытые вопросы',client:'Клиент',meeting:'Дата и место',context:'Контекст',summary:'Итоги',facts:'Текущее состояние',blocks:'Обсуждение',decisions:'Решения'}
+ p.textContent='Не удалось определить ('+j.unknown.length+') · '+j.unknown.map(k=>{const [key,row,col]=k.split('.');return (labels[key]||key)+(row?' №'+(+row+1):'')+(col?' · '+(names[key]?.[col]||'поле '+(+col+1)):'')}).join(' / ')
+ el.append(p)
+ }else if(j.verified){const p=document.createElement('p');p.textContent='Все ячейки заполнены';el.append(p)}
+ if(!j.tags?.length||j.busy)return
+ const panel=document.createElement('details')
+ panel.className='tags'
+ const head=document.createElement('summary');head.textContent='Предложенные теги · '+j.tags.join(', ');panel.append(head)
+ const row=document.createElement('div');row.className='row'
+ const select=document.createElement('select')
+ select.add(new Option('К какому проекту добавить?',''))
+ cfg.projects.forEach(p=>select.add(new Option(p.name,p.name)))
+ row.append(select)
+ j.tags.forEach(t=>{const b=document.createElement('button');b.textContent='+ '+t
+ b.onclick=()=>{
+ const group=[...projects.children].find(f=>f.querySelector('input').value.trim()===select.value)
+ if(!select.value||!group)return note('Сначала выберите проект для тега')
+ const input=group.querySelectorAll('input')[1]
+ if(!input.value.split(/[,;]+/).some(x=>x.trim().toLowerCase()===t.toLowerCase()))input.value=[input.value.trim(),t].filter(Boolean).join(', ')
+ b.textContent='✓ '+t;settings.hidden=false;note('Тег добавлен в форму. Нажмите «Сохранить настройки».')
+ };row.append(b)})
+ panel.append(row);el.append(panel)
+}
 function draw(){
  const expanded=new Set([...list.querySelectorAll('details[open]')].map(e=>e.closest('article').id))
 
- let prev={};list.querySelectorAll('article').forEach(el=>{if(el.querySelector('select'))prev[el.id]=[el.querySelector('select').value,el.querySelector('input').value]})
+ let prev={};list.querySelectorAll('article').forEach(el=>{if(el.querySelector('select.route'))prev[el.id]=[el.querySelector('select.route').value,el.querySelector('input[type=date]').value]})
  list.replaceChildren()
  items.forEach(j=>{
  if(![true,!j.project||j.project==='Без проекта',j.status==='Черновик',j.status==='Ошибка'][filter.selectedIndex])return
@@ -183,6 +213,7 @@ function draw(){
  if(j.reason||j.review){
  const reason=document.createElement('p');reason.textContent=(j.review?'Повторный черновик · ':'')+(j.reason||'');el.append(reason)
  }
+ suggestTags(el,j)
  if(j.busy){
  let box=document.createElement('div')
  box.innerHTML='<progress></progress> '+esc(j.detail)+' <small data-since="'+Number(j.since)+'" data-update="'+Number(j.updated)+'"></small>'
@@ -207,7 +238,7 @@ function draw(){
  function btn(t,fn){let b=document.createElement('button');b.textContent=t;b.onclick=fn;bar.append(b)}
  if(!j.busy){
  if(!j.page){
- let s=document.createElement('select'),d=document.createElement('input');s.innerHTML=options(prev[j.id]?.[0]||j.project);d.type='date';d.value=prev[j.id]?.[1]||j.date;bar.append(s,d)
+ let s=document.createElement('select'),d=document.createElement('input');s.className='route';s.innerHTML=options(prev[j.id]?.[0]||j.project);d.type='date';d.value=prev[j.id]?.[1]||j.date;bar.append(s,d)
  btn(j.hasText&&!j.title?'Продолжить с расшифровки':'Сформировать',async()=>{await api('draft',{id:j.id,project:s.value,date:d.value});await load()})
  if(j.title)btn('Опубликовать',async()=>{if(s.value!==j.project||d.value!==j.date)return note('Сначала сформируйте заново');if(confirm((j.route[1].drive?'Сохранить TXT и XML в '+j.route[1].drive+'. ':'')+'Опубликовать под '+j.route[1].parent+'?')){await api('publish',{id:j.id});await load()}})
  }else btn('Страница '+j.page,()=>window.open(j.route[0]+'/pages/viewpage.action?pageId='+j.page,'_blank','noopener'))
