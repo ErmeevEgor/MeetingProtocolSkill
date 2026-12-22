@@ -81,3 +81,26 @@ class Recovery(unittest.TestCase):
             self.assertEqual(gen.call_count,2)
             audio.assert_not_called()
             self.assertTrue(j['hasText'])
+
+class Removal(unittest.TestCase):
+    def test_reupload(self):
+        b=b'fresh recording'
+        key=app.hashlib.sha256(b).hexdigest()
+        with patch.object(app,'start') as start:
+            app.ingest(io.BytesIO(b),len(b),'video.webm')
+            d=app.DATA/key
+            app.write(d/'text.txt','old')
+            app.jobs[key]['busy']=True
+            with self.assertRaises(ValueError):app.remove_job(key)
+            app.jobs[key]['busy']=False
+            with patch.object(app,'save',side_effect=OSError()):
+                with self.assertRaises(OSError):app.remove_job(key)
+            self.assertTrue((d/'text.txt').exists())
+            app.remove_job(key)
+            self.assertFalse(d.exists())
+            app.ingest(io.BytesIO(b),len(b),'video.webm',watched=True)
+            self.assertNotIn(key,app.jobs)
+            app.ingest(io.BytesIO(b),len(b),'video.webm')
+            self.assertFalse((d/'text.txt').exists())
+            self.assertEqual(start.call_count,2)
+            app.remove_job(key)
