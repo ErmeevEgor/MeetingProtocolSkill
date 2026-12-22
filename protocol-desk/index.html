@@ -2,7 +2,7 @@
 <style>
 *{box-sizing:border-box}body{max-width:1120px;margin:36px auto;padding:0 20px;background:#f4f6fa;color:#19273e;font:15px/1.5 system-ui}header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1,h2,h3{margin:5px 0 14px}h1{letter-spacing:-1px}small,label,p{color:#51617b}label{display:grid;gap:5px;font-size:13px;flex:1;min-width:175px}section,article,fieldset,dialog{background:white;border:1px solid #dfe5ec;border-radius:16px;padding:22px;margin:15px 0}fieldset{background:#fafbff}input,select,textarea,button{padding:10px 12px;border:1px solid #ccd5e2;border-radius:8px;font:inherit;color:inherit;background:white;max-width:100%;min-width:0}button{cursor:pointer;font-weight:600}button:hover{border-color:#5440ca;color:#5440ca}.primary{background:#5140bd;color:white;border:0}.primary:hover{color:white;background:#382c93}.row{margin:12px 0;align-items:end}b{color:#5741b8}dialog{margin:auto;max-width:92vw;width:950px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto}#flash{color:#953807;position:sticky;top:0;background:#fff2de;padding:8px;z-index:3}#flash:empty{display:none}article{overflow-wrap:anywhere}input[type=checkbox]{accent-color:#5140bd}table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #ddd;padding:7px;vertical-align:top}#preview{max-height:68vh;overflow:auto}#preview h1{font-size:20px}
 </style>
-<header><h1>Протоколы встреч <small>0.7</small></h1><span id="live">Подключение…</span><button onclick="shutdownApp()">Завершить работу</button><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
+<header><h1>Протоколы встреч <small>0.8</small></h1><span id="live">Подключение…</span><button onclick="shutdownApp()">Завершить работу</button><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
 <div id="mismatch" hidden style="background:#fff1cd;padding:16px">Работает предыдущая версия приложения. Дождитесь окончания обработки, нажмите «Завершить работу» сверху и снова запустите Start.cmd. Простого закрытия вкладки недостаточно.</div><div id="flash"></div>
 <section id="settings" hidden><h2>Подключения</h2><p>Пустое поле оставляет текущий токен. Проверка использует введённые данные без сохранения.</p>
 <h3>Расшифровка видео · Newton</h3><div class="row"><label>Адрес сервиса<input id="portal"></label><label>Токен Newton<input type=password id="NEWTON_TOKEN"></label>
@@ -18,7 +18,21 @@
 <p>Выбирайте модель для текстового чата. При обработке БИТ.AI получит текст встречи, названия и описания проектов, а для протокола — выдержки из истории выбранного проекта. Расход учитывается по ключу вашего офиса.</p>
 </div>
 <h3>Публикация и архив</h3>
-<div class="row"><label>Confluence · базовый URL<input id="wiki" placeholder="https://company.atlassian.net/wiki"></label><label>Почта для Basic (пусто для PAT)<input id="email"></label><label>Токен Confluence<input id="CONFLUENCE_TOKEN" type=password></label><label>Google OAuth access token<input type=password id="GOOGLE_TOKEN"></label></div>
+<div class="row"><label>Confluence · базовый URL<input id="wiki" placeholder="https://company.atlassian.net/wiki"></label><label>Почта для Basic (пусто для PAT)<input id="email"></label><label>Токен Confluence<input id="CONFLUENCE_TOKEN" type=password></label></div>
+<fieldset>
+<header><h3>Google Drive</h3><b id="gAccount"></b></header>
+<p id="googleStatus" role="status"></p>
+<details id="setupGoogle"><summary>Как получить JSON для первого входа</summary>
+<ol><li>В <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Cloud</a> выберите проект или создайте его и включите Google Drive API.</li>
+<li>В <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> настройте экран согласия. Если выбран External / Testing, добавьте свою почту в Audience → Test users. В этом режиме Google ограничивает срок разрешения семью днями.</li>
+<li>В <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Clients</a> выберите Create Client → Desktop app, создайте клиент и скачайте JSON. Храните файл у себя.</li>
+<li>Выберите JSON здесь и войдите в аккаунт, которому доступны папки проектов. Проверьте Google Drive кнопкой ниже.</li></ol></details>
+<p>Для существующих папок по ссылкам запрашивается полный доступ к файлам Google Диска. Программа проверяет папки и сохраняет TXT и XML. Для локального архива вход не нужен.</p>
+<div class="row"><label>JSON клиента Google · Desktop app<input type=file accept=".json,application/json" id="gClient"></label><button class="primary" id="gLogin" onclick="loginDrive()">Войти через Google</button><button id="gForget" onclick="forgetDrive()">Отключить на этом ПК</button></div>
+<p id="gStorage"><input type="checkbox" checked id="gRemember"> Сохранить вход в профиле Windows (DPAPI) после перезапуска</p>
+<a id="gLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Открыть вход в Google в новой вкладке</a>
+<details id="gManual"><summary>Временный токен вручную, без обновления</summary><label>Google OAuth access token<input type=password id="GOOGLE_TOKEN"></label></details>
+</fieldset>
 <div class="row"><button onclick="checkService(this,'Newton')">Проверить Newton</button><button onclick="checkService(this,'Confluence')">Проверить Confluence</button><button onclick="checkService(this,'Drive')">Проверить Google Drive</button></div><div id="checks"></div>
 <p id="vault"><input type=checkbox id="remember"> Запомнить токены в профиле Windows (DPAPI)</p>
 <header><h2>Проекты</h2><button onclick="add()">+ Проект</button></header><p>Укажите ID или URL родителя. Из его дочерних страниц берём до пяти последних изменённых протоколов. Здесь же создаём новую страницу.</p><div id="projects"></div>
@@ -136,6 +150,37 @@ async function shutdownApp(){
  await api('quit');stopped=true
  document.body.innerHTML='<section><h2>Приложение остановлено</h2>Можно закрыть эту вкладку.</section>'
 }
+function paintDrive(g,win){
+ gAccount.textContent=g.account||'Вход через Google не выполнен'
+ googleStatus.textContent=[g.account?(g.persistent?'Автообновление · вход сохранён в Windows':'Автообновление · до выхода из приложения'):'',g.message].filter(Boolean).join(' · ')
+ gStorage.hidden=!win;gRemember.disabled=!win
+ gLogin.disabled=g.pending
+ gForget.hidden=!g.account&&!g.pending
+ gManual.hidden=!!g.account
+ if(!g.pending){gLink.hidden=true;gLink.removeAttribute('href')}
+}
+async function loginDrive(){
+ const file=gClient.files[0]
+ if(!file){setupGoogle.open=true;return note('Выберите JSON клиента Desktop app')}
+ if(file.size>65536)return note('Проверьте файл клиента Google')
+ const tab=window.open('about:blank','_blank')
+ if(tab)tab.opener=null
+ gLogin.disabled=true
+ try{
+ let client
+ try{client=JSON.parse((await file.text()).replace(/^\uFEFF/,''))}catch(e){throw Error('Не удалось прочитать JSON клиента')}
+ if(!client.installed)throw Error('Нужен JSON для Desktop app')
+ const url=await api('google-login',{client:{installed:{client_id:client.installed.client_id,client_secret:client.installed.client_secret}},remember:!gRemember.disabled&&gRemember.checked})
+ if(!url.startsWith('https://accounts.google.com/'))throw Error('Некорректный адрес входа')
+ gClient.value='';gLink.href=url;gLink.hidden=false
+ if(tab)tab.location.replace(url)
+ await load()
+ }catch(e){if(tab)tab.close();note(e.message);gLogin.disabled=false}
+}
+async function forgetDrive(){
+ if(!confirm('Завершить вход на этом ПК? Временный токен, если он задан отдельно, снова будет использоваться.'))return
+ await api('google-forget');await load()
+}
 async function save(){
  if(!initialized)throw Error('Дождитесь загрузки настроек')
 
@@ -145,8 +190,9 @@ async function save(){
 function options(v){return '<option value="">Определить автоматически</option>'+[...cfg.projects,...(cfg.otherParent?[{name:'Без проекта'}]:[])].map(p=>'<option '+(p.name===v?'selected':'')+'>'+esc(p.name)+'</option>').join('')}
 async function load(init=false){
  let r=await api('state')
- mismatch.hidden=r.version==='0.7'
+ mismatch.hidden=r.version==='0.8'
  if(!mismatch.hidden){initialized=false;list.replaceChildren();settings.hidden=true;return}
+ paintDrive(r.google,r.windows)
  scanInfo.textContent='Папки · '+r.schedule.message+(r.schedule.next?' · Следующая проверка '+new Date(r.schedule.next*1000).toLocaleString():'')
  items=r.jobs
  if(init){initialized=true;vault.hidden=!r.windows;if(r.warning)note(r.warning);cfg={provider:'newton',days:1,minutes:15,...r.config};fields.forEach(k=>$(k)[$(k).type=='checkbox'?'checked':'value']=cfg[k]||'');projects.replaceChildren();cfg.projects.forEach(add);pick.innerHTML=options('');secrets.forEach(k=>$(k).placeholder=r.keys.includes(k)?'Токен задан':'Введите токен');if(!cfg.projects.length)settings.hidden=false;switchProvider()}
