@@ -18,17 +18,19 @@ class Flow(unittest.TestCase):
         def wiki(c,path,data=None):
             calls.append((path,data))
             if data:return dict(id='456')
+            if 'expand=ancestors' in path and path.startswith('/456?'):return dict(title='Протокол от 22.12.2026. Отбор по заказам',ancestors=[dict(id='123')])
+            if 'child/attachment' in path:return dict(results=[dict(title=app.attachment_name(next(iter(app.jobs.values()))))])
             if 'expand=space' in path:return dict(space={'key':'TEST'})
             if 'child/page' in path:return dict(results=[dict(title='Протокол 1',version=dict(when='2026'),body=dict(storage=dict(value='Клиент')))])
             return dict(results=[])
-        with patch.object(app,'wiki',wiki),patch.object(app,'llm',return_value=reply) as llm:
+        with patch.object(app,'wiki',wiki),patch.object(app,'llm',side_effect=[dict(id=1,confidence='high',evidence='Север',reason='Клиент'),reply]) as llm:
             b='Встреча Север'.encode()
             app.ingest(io.BytesIO(b),len(b),'тест 22.12.26.txt')
             app.pool.submit(lambda:None).result(timeout=5)
             j=next(iter(app.jobs.values()))
             self.assertEqual(j['status'],'Опубликовано',j)
             self.assertIn('Клиент',llm.call_args.args[-1])
-            page=calls[-1][1]
+            page=next(data for path,data in calls if data)
             self.assertEqual(page['ancestors'],[dict(id='123')])
             self.assertEqual(page['title'],'Протокол от 22.12.2026. Отбор по заказам')
             xml=page['body']['storage']['value']
@@ -138,8 +140,36 @@ class Automation(unittest.TestCase):
         j=dict(id='fallback',date='2026-12-22',name='a.webm',ext='.webm')
         reply=dict(client='',topic='План работы',meeting='',people=[],context=['цель','','',''],summary=['итог'],blocks=[['a','b','c','d']],facts=[],decisions=[],issues=[],tasks=[])
         cfg=dict(projects=[],model='llama',auto=True,otherParent='919',wiki='https://example.org')
-        with patch.object(app,'llm',return_value=reply),patch.object(app,'history') as history,patch.object(app,'wiki',side_effect=[{'space':{'key':'A'}},{'results':[]},{'id':'10'}]) as wiki:
+        with patch.object(app,'llm',return_value=reply),patch.object(app,'history') as history,patch.object(app,'wiki',side_effect=[{'space':{'key':'A'}},{'results':[]},{'id':'10'},dict(title='Протокол от 22.12.2026. План работы',ancestors=[dict(id='919')]),{'results':[]}]) as wiki,patch.object(app,'wiki_headers',return_value={}),patch.object(app,'api',return_value={'results':[{'title':'transcript-fallback.txt'}]}) as upload:
             app.run(j,cfg,'new')
             self.assertEqual(j['status'],'Опубликовано',j)
-            self.assertEqual(wiki.call_args.args[-1]['ancestors'],[{'id':'919'}])
+            self.assertTrue(j['attached'])
+            self.assertIn('Внутренняя планёрка'.encode(),upload.call_args.args[2])
+            self.assertEqual(wiki.call_args_list[2].args[-1]['ancestors'],[{'id':'919'}])
             history.assert_not_called()
+
+class Recognition(unittest.TestCase):
+    def test_automatic(self):
+        c=dict(model='llama',projects=[dict(name='РоялФуд',aliases='ДиМакс, 3PL, приёмка по SSCC')])
+        j=dict(name='meeting.webm')
+        raw=dict(id=1,confidence='high',evidence='паллеты по SSCC',reason='Склад',participants=[dict(name='Наталья',quote='Наталья, как принимаем')])
+        s='Наталья, как принимаем паллеты по SSCC?'
+        with patch.object(app,'llm',return_value=raw):
+            self.assertEqual(app.classify(j,c,s),'РоялФуд')
+            o=dict(people=[['','','Спикер 05'],['','','Speaker_03'],['','','УЧАСТНИК_7']])
+            app.clean_people(o,j,s,[])
+            self.assertEqual(o['people'],[['','','Наталья']])
+            raw['confidence']='low'
+            self.assertEqual(app.classify(j,c,s),'')
+            raw['confidence']='high'
+            raw['evidence']='Вымышленная цитата'
+            self.assertEqual(app.classify(j,c,s),'')
+    def test_existing(self):
+        d=app.DATA/'old'
+        d.mkdir(exist_ok=True)
+        app.write(d/'text.txt','Пример')
+        j=dict(id='old',title='Тема',route=['https://wiki.example.org',dict(parent='9')],page='12')
+        with patch.object(app,'wiki',side_effect=[dict(title='Тема',ancestors=[dict(id='9')]),dict(results=[dict(title='transcript-old.txt')])]),patch.object(app,'llm') as llm:
+            app.run(j,dict(wiki='https://wiki.example.org'),'attach')
+            self.assertTrue(j['attached'])
+            llm.assert_not_called()
