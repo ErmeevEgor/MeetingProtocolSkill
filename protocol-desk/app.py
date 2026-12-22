@@ -198,7 +198,7 @@ def render(o,j,link=''):
         src='Запись: '+(f'<a href="{escape(j["record"])}">{name}</a>' if j.get('record') else name)+'<br />'
     txt=cell(j['file']+'.txt')
     src+='Расшифровка: '+(f'<a href="{escape(link)}">{txt}</a>' if link else txt)
-    for i,values in [(0,[cell(o['client']),cell(j['project']+'. '+o['topic']),cell(o['meeting'] or j['date']),src]),(2,list(map(cell,o['context'])))]:
+    for i,values in [(0,[cell(o['client']),cell(('' if j['project']==OTHER else j['project']+'. ')+o['topic']),cell(o['meeting'] or j['date']),src]),(2,list(map(cell,o['context'])))]:
         need(len(values)==4,'Нужны 4 значения')
         parts[i]=re.sub('<br />',lambda _:values.pop(0),parts[i])
     need(o['summary'] and o['blocks'],'Пустой ответ модели')
@@ -238,12 +238,15 @@ def publish(j,p,c,d):
     matches=wiki(c,'?'+urlencode(dict(spaceKey=space,title=j['title'],expand='ancestors,body.storage')))['results']
     need(not matches,'Страница с таким названием уже есть. Проверьте Confluence.')
     target='Google Drive' if p['drive'].startswith('https://') else 'Папка архива'
-    phase(j,target+' · сохранение TXT')
-    link=archive(p['drive'],j['file']+'.txt',read(d/'text.txt'))
+    link=''
+    if p['drive'] or not p.get('fallback'):
+        phase(j,target+' · сохранение TXT')
+        link=archive(p['drive'],j['file']+'.txt',read(d/'text.txt'))
     xml=render(json.loads(read(d/'result.json')),j,link)
     write(d/'protocol.xml',xml)
-    phase(j,target+' · сохранение XML')
-    archive(p['drive'],j['file']+'.xml',xml)
+    if p['drive']:
+        phase(j,target+' · сохранение XML')
+        archive(p['drive'],j['file']+'.xml',xml)
     phase(j,'Confluence · публикация страницы')
     page=wiki(c,'',dict(type='page',title=j['title'],space=dict(key=space),ancestors=[dict(id=pid)],body=dict(storage=dict(value=xml,representation='storage'))))
     change(j,page=str(page['id']),status='Опубликовано')
@@ -262,21 +265,23 @@ def run(j,c,action):
         phase(j,'Определение проекта')
         if not j.get('project'):
             name=identify(c,j['name']+' '+s)
+            if not name and c.get('otherParent'):name=OTHER
             if not name:
                 change(j,status='Выберите проект')
                 return
             change(j,project=name)
-        p=need(next((x for x in c['projects'] if x['name']==j['project']),None),'Проект отсутствует в настройках')
+        p=destination(c) if j['project']==OTHER else need(next((x for x in c['projects'] if x['name']==j['project']),None),'Проект отсутствует в настройках')
         route=[c.get('wiki'),p]
         if action=='publish':
             need(route==j.get('route'),'Изменились настройки. Сформируйте заново.')
             publish(j,p,c,d)
             return
         change(j,status='Подготовка протокола',title='',route=route)
-        if p.get('parent'):phase(j,'Confluence · чтение протоколов')
-        prev=history(c,p) if p.get('parent') else []
+        use_history=p.get('parent') and not p.get('fallback')
+        if use_history:phase(j,'Confluence · чтение протоколов')
+        prev=history(c,p) if use_history else []
         change(j,previous=len(prev))
-        payload=dump(dict(project=p['name'],date=j['date'],filename=j['name'],previous=prev,transcript=s))
+        payload=dump(dict(project='' if p.get('fallback') else p['name'],date=j['date'],filename=j['name'],previous=prev,transcript=s))
         for attempt in range(2):
             phase(j,'Newton · '+('повтор формирования JSON' if attempt else 'формирование протокола')+' · '+c['model'])
             result=llm(c,prompt if not attempt else 'Только валидный JSON, без пояснений. Пустые таблицы передай как []. Не придумывай данные. '+prompt.split('Transport override:')[-1],payload)
@@ -295,7 +300,7 @@ def run(j,c,action):
         write(d/'result.json',dump(o))
         write(d/'protocol.xml',render(o,j))
         change(j,title=title,status='Черновик')
-        if c.get('auto') and action=='new' and date and p.get('parent') and p.get('drive'):
+        if c.get('auto') and action=='new' and date and p.get('parent') and (p.get('drive') or p.get('fallback')):
             publish(j,p,c,d)
     except Exception as e:
         change(j,status='Ошибка',error=j['status']+' · '+str(e)[:350])
@@ -362,26 +367,72 @@ def ingest(stream,size,name,date='',project='',record='',*,watched=False):
         start(jobs[key],'new',{})
     return 'Добавлено в очередь'
 extensions={'.mp4','.mov','.mkv','.webm','.avi','.wav','.mp3','.m4a','.ogg'}
+VERSION='0.4'
+OTHER='Без проекта'
+wake=threading.Event()
+schedule={'message':'Проверка отключена','next':0}
+def destination(c):
+    return dict(name=OTHER,parent=c.get('otherParent','').strip(),drive=c.get('otherDrive','').strip(),fallback=True)
+def recent(f,st,days,today):
+    parsed=detect_date(f.name)
+    day=datetime.fromisoformat(parsed).date() if parsed else datetime.fromtimestamp(st.st_mtime).date()
+    return 0 <= (today-day).days < days
+
+def scan(c,seen):
+    today=datetime.now().date()
+    pending=[]
+    added=skipped=0
+    errors=[]
+    for line in c.get('folders','').splitlines():
+        if not line.strip():continue
+        try:
+            path=Path(line.strip())
+            need(path.is_absolute(),'Нужен полный путь к папке')
+            for f in path.iterdir():
+                if f.suffix.lower() not in extensions or not f.is_file() or f.is_symlink():continue
+                st=f.stat()
+                if not recent(f,st,int(c.get('days',1)),today):continue
+                sig=(st.st_mtime_ns,st.st_size)
+                if seen.get(f)==sig:
+                    skipped+=1
+                elif st.st_size:pending.append((f,sig))
+        except Exception as e:errors.append(str(e))
+    if pending and wake.wait(5):return 'Параметры изменились'
+    growing=0
+    for f,sig in pending:
+        if wake.is_set():break
+        try:
+            st=f.stat()
+            if sig!=(st.st_mtime_ns,st.st_size) or time.time()-st.st_mtime<30:
+                growing+=1
+                continue
+            with f.open('rb') as stream:
+                msg=ingest(stream,st.st_size,f.name,watched=True)
+            if msg=='Добавлено в очередь':added+=1
+            else:skipped+=1
+            seen[f]=sig
+        except Exception as e:errors.append(str(e))
+    return f'Добавлено {added} · уже учтено {skipped} · ещё записываются {growing}'+(' · '+errors[0] if errors else '')
+
 def watch():
     seen={}
     while True:
-        time.sleep(60)
-        c=state['config']
-        if not c.get('watch') or not keys['NEWTON_TOKEN']:continue
-        for line in c.get('folders','').splitlines():
-            if not line.strip():continue
-            try:
-                for f in Path(line.strip()).iterdir():
-                    if f.suffix.lower() not in extensions or not f.is_file() or f.is_symlink():continue
-                    st=f.stat()
-                    sig=(st.st_mtime_ns,st.st_size)
-                    if not st.st_size or seen.get(f)==(sig,True):continue
-                    if seen.get(f)!=(sig,False):
-                        seen[f]=(sig,False)
-                        continue
-                    with f.open('rb') as stream:ingest(stream,st.st_size,f.name,watched=True)
-                    seen[f]=(sig,True)
-            except Exception as e:print('Папка:',e)
+        wake.clear()
+        with lock:c=state['config']
+        delay=int(c.get('minutes',15))*60
+        if not c.get('watch'):
+            schedule.update(message='Проверка отключена',next=0)
+            wake.wait()
+            continue
+        if not keys['NEWTON_TOKEN']:
+            schedule.update(message='Ожидается токен Newton',next=0)
+            wake.wait()
+            continue
+        schedule.update(message='Проверяю папки…',next=0)
+        try:message=scan(c,seen)
+        except Exception as e:message=str(e)
+        schedule.update(message=time.strftime('%H:%M:%S')+' · '+message,next=int(time.time()+delay))
+        wake.wait(delay)
 from windows_tools import protect,choose_folders
 from urllib.error import HTTPError,URLError
 startup_warning=''
@@ -404,7 +455,14 @@ def credentials(x):
 def persist(x):
     global startup_warning
     cfg=x['config']
+    for key,label,default in [('days','Глубина поиска',1),('minutes','Интервал',15)]:
+        raw=str(cfg.get(key,default))
+        need(raw.isdecimal() and int(raw)>0,label+' — введите целое число от 1')
+        cfg[key]=int(raw)
+    if cfg.get('otherParent'):parent(cfg['otherParent'])
+    if cfg.get('watch'):need(cfg.get('folders','').strip(),'Укажите папки с записями')
     names=[p['name'].strip().casefold() for p in cfg['projects']]
+    need(OTHER.casefold() not in names,'Название «Без проекта» зарезервировано')
     need(all(names) and len(names)==len(set(names)),'Укажите уникальные названия проектов')
     with lock:
         updated=credentials(x)
@@ -418,6 +476,7 @@ def persist(x):
         state.update(saved)
         keys.update(updated)
         startup_warning=''
+        wake.set()
 
 def diagnose(x):
     cfg=x['config']
@@ -444,11 +503,11 @@ def diagnose(x):
         me=get(url+'/rest/api/user/current',h)
         need(me.get('type')!='anonymous' and (me.get('username') or me.get('accountId') or me.get('userKey')),'Не подтверждён вход в Confluence')
         titles=[]
-        for p in cfg['projects']:
+        for p in cfg['projects']+[destination(cfg)]:
             if p['parent']:titles.append(get(url+'/rest/api/content/'+parent(p['parent']),h)['title'])
         return 'Confluence · вход выполнен'+(' · доступны страницы '+', '.join(titles) if titles else '')
     if service_name=='Drive':
-        folders=[p['drive'] for p in cfg['projects'] if p.get('drive')]
+        folders=[p['drive'] for p in cfg['projects']+[destination(cfg)] if p.get('drive')]
         local=[f for f in folders if not f.startswith('https://')]
         for f in local:
             need(Path(f).is_absolute() and Path(f).is_dir() and os.access(f,os.W_OK),'Нет доступа к папке '+f)
@@ -487,7 +546,7 @@ class Handler(BaseHTTPRequestHandler):
                 x=json.loads(self.rfile.read(n))
                 msg='Готово'
                 if self.path=='/state':
-                    with lock:return self.send(dump(dict(warning=startup_warning,windows=os.name=='nt',config=state['config'],jobs=list(jobs.values())[::-1],keys=[k for k in keys if keys[k]])).encode())
+                    with lock:return self.send(dump(dict(version=VERSION,schedule=schedule,warning=startup_warning,windows=os.name=='nt',config=state['config'],jobs=list(jobs.values())[::-1],keys=[k for k in keys if keys[k]])).encode())
                 if self.path=='/date':msg=detect_date(x['name'])
                 elif self.path=='/save':
                     persist(x)
@@ -514,15 +573,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send(dump(msg).encode())
         except Exception as e:self.send(dump(str(e)).encode(),code=400)
 if __name__=='__main__':
-    for j in jobs.values():
-        j['hasText']=(DATA/j['id']/'text.txt').exists()
-        j['date']=j.get('date') or detect_date(j['name'])
-        if j.get('busy'):change(j,busy=False,status='Прервано')
     try:server=ThreadingHTTPServer(('127.0.0.1',17861),Handler)
     except OSError as err:
         if err.errno not in (98,10048,48):raise
         webbrowser.open('http://127.0.0.1:17861/')
         sys.exit(0)
+    for j in jobs.values():
+        j['hasText']=(DATA/j['id']/'text.txt').exists()
+        j['date']=j.get('date') or detect_date(j['name'])
+        if j.get('busy'):change(j,busy=False,status='Прервано')
     host='127.0.0.1:17861'
     threading.Thread(target=watch,daemon=True).start()
     print('http://'+host)
