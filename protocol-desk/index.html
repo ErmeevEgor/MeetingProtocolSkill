@@ -2,7 +2,7 @@
 <style>
 *{box-sizing:border-box}body{max-width:1120px;margin:36px auto;padding:0 20px;background:#f4f6fa;color:#19273e;font:15px/1.5 system-ui}header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1,h2,h3{margin:5px 0 14px}h1{letter-spacing:-1px}small,label,p{color:#51617b}label{display:grid;gap:5px;font-size:13px;flex:1;min-width:175px}section,article,fieldset,dialog{background:white;border:1px solid #dfe5ec;border-radius:16px;padding:22px;margin:15px 0}fieldset{background:#fafbff}input,select,textarea,button{padding:10px 12px;border:1px solid #ccd5e2;border-radius:8px;font:inherit;color:inherit;background:white;max-width:100%;min-width:0}button{cursor:pointer;font-weight:600}button:hover{border-color:#5440ca;color:#5440ca}.primary{background:#5140bd;color:white;border:0}.primary:hover{color:white;background:#382c93}.row{margin:12px 0;align-items:end}b{color:#5741b8}dialog{margin:auto;max-width:92vw;width:950px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto}#flash{color:#953807;position:sticky;top:0;background:#fff2de;padding:8px;z-index:3}#flash:empty{display:none}article{overflow-wrap:anywhere}input[type=checkbox]{accent-color:#5140bd}table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #ddd;padding:7px;vertical-align:top}#preview{max-height:68vh;overflow:auto}#preview h1{font-size:20px}
 </style>
-<header><h1>Протоколы встреч <small>0.8</small></h1><span id="live">Подключение…</span><button onclick="shutdownApp()">Завершить работу</button><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
+<header><h1>Протоколы встреч <small>0.9</small></h1><span id="live">Подключение…</span><button onclick="shutdownApp()">Завершить работу</button><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
 <div id="mismatch" hidden style="background:#fff1cd;padding:16px">Работает предыдущая версия приложения. Дождитесь окончания обработки, нажмите «Завершить работу» сверху и снова запустите Start.cmd. Простого закрытия вкладки недостаточно.</div><div id="flash"></div>
 <section id="settings" hidden><h2>Подключения</h2><p>Пустое поле оставляет текущий токен. Проверка использует введённые данные без сохранения.</p>
 <h3>Расшифровка видео · Newton</h3><div class="row"><label>Адрес сервиса<input id="portal"></label><label>Токен Newton<input type=password id="NEWTON_TOKEN"></label>
@@ -19,7 +19,7 @@
 </div>
 <h3>Публикация и архив</h3>
 <div class="row"><label>Confluence · базовый URL<input id="wiki" placeholder="https://company.atlassian.net/wiki"></label><label>Почта для Basic (пусто для PAT)<input id="email"></label><label>Токен Confluence<input id="CONFLUENCE_TOKEN" type=password></label></div>
-<fieldset>
+<fieldset id="googlePanel" hidden>
 <header><h3>Google Drive</h3><b id="gAccount"></b></header>
 <p id="googleStatus" role="status"></p>
 <details id="setupGoogle"><summary>Как получить JSON для первого входа</summary>
@@ -33,7 +33,7 @@
 <a id="gLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Открыть вход в Google в новой вкладке</a>
 <details id="gManual"><summary>Временный токен вручную, без обновления</summary><label>Google OAuth access token<input type=password id="GOOGLE_TOKEN"></label></details>
 </fieldset>
-<div class="row"><button onclick="checkService(this,'Newton')">Проверить Newton</button><button onclick="checkService(this,'Confluence')">Проверить Confluence</button><button onclick="checkService(this,'Drive')">Проверить Google Drive</button></div><div id="checks"></div>
+<div class="row"><button onclick="checkService(this,'Newton')">Проверить Newton</button><button onclick="checkService(this,'Confluence')">Проверить Confluence</button><button id="driveCheck" hidden onclick="checkService(this,'Drive')">Проверить Google Drive</button></div><div id="checks"></div>
 <p id="vault"><input type=checkbox id="remember"> Запомнить токены в профиле Windows (DPAPI)</p>
 <header><h2>Проекты</h2><button onclick="add()">+ Проект</button></header><p>Укажите ID или URL родителя. Из его дочерних страниц берём до пяти последних изменённых протоколов. Здесь же создаём новую страницу.</p><div id="projects"></div>
 <h3>Автоматизация</h3><label>Локальные папки с записями, по одной в строке<textarea rows="4" id="folders"></textarea></label><div class="row"><button onclick="browse(this)">Выбрать папки…</button><small>Ctrl или Shift для нескольких папок. Можно добавлять из разных мест.</small></div>
@@ -41,10 +41,10 @@
 <div class="row"><label>Глубина поиска, календарных дней<input type="number" min="1" step="1" id="days"></label><label>Проверять каждые N минут<input type="number" min="1" step="1" id="minutes"></label></div>
 <p>1 день — сегодня, 2 — сегодня и вчера. Дата берётся из имени файла, при её отсутствии для поиска используется дата изменения. Вложенные папки не проверяются.</p>
 <h3>Встречи без проекта</h3>
-<div class="row"><label>Родитель Confluence · ID или URL<input id="otherParent" placeholder="Например, страница «Внутренние встречи»"></label><label>Архив TXT и XML · необязательно<input id="otherDrive" placeholder="Папка Drive или локальный путь"></label></div>
+<div class="row"><label>Родитель Confluence · ID или URL<input id="otherParent" placeholder="Например, страница «Внутренние встречи»"></label></div><div id="commonArchive"></div>
 <p>При отсутствии единственного совпадения протокол попадёт сюда. Оставьте родителя пустым для ручного выбора проекта. История общей страницы не используется.</p>
 <p><input type=checkbox id="auto"> Публиковать автоматически после обработки новых записей, включая ручную загрузку</p>
-<p>Без этой отметки создаётся черновик. Для автоматической публикации нужна дата встречи. К каждой странице прикрепляется полный TXT. Проверьте права читателей, особенно для общей страницы.</p>
+<p>Без этой отметки создаётся черновик. Для автоматической публикации нужна дата встречи. Вложение TXT настраивается отдельно для каждого проекта. Проверьте права читателей, особенно для общей страницы.</p>
 <button class="primary" onclick="save()">Сохранить настройки</button></section>
 <section><h2>Добавить встречу</h2>
 <div class="row"><label>Видео, аудио или TXT<input type=file id="media"></label><label>Проект<select id="pick"></select></label><label>Дата встречи<input type=date id="day"></label></div>
@@ -77,7 +77,7 @@ async function api(path,x={},headers={}){
  if(!r.ok)throw Error(r.status===403?'Обновите вкладку после перезапуска':await r.json())
  return ['text','xml'].includes(path)?r.text():r.json()
 }
-const fields=['provider','bitModel','wiki','email','portal','engine','model','folders','days','minutes','otherParent','otherDrive','watch','auto','remember'],secrets=['BITAI_TOKEN','NEWTON_TOKEN','GOOGLE_TOKEN','CONFLUENCE_TOKEN']
+const fields=['provider','bitModel','wiki','email','portal','engine','model','folders','days','minutes','otherParent','watch','auto','remember'],secrets=['BITAI_TOKEN','NEWTON_TOKEN','GOOGLE_TOKEN','CONFLUENCE_TOKEN']
 let available=[],requestId=0
 function fillModels(){
  const id=bitModel.value.trim()
@@ -117,14 +117,67 @@ async function testModel(){
  try{modelInfo.textContent=await api('probe',{BITAI_TOKEN:$('BITAI_TOKEN').value,model:id})}
  catch(e){modelInfo.textContent=e.message}finally{probeBtn.disabled=false}
 }
-function add(p={}){
- let el=document.createElement('fieldset')
- el.innerHTML='<div class=row><label>Проект<input value="'+esc(p.name)+'"></label><label>Клиент и признаки проекта через запятую<input value="'+esc(p.aliases)+'"></label></div><div class=row><label>Родитель в Confluence · история и публикация<input value="'+esc(p.parent)+'"></label><button onclick="lookup(this)">Взять название</button><label>Ссылка на папку Drive или путь<input value="'+esc(p.drive)+'"></label><button onclick="this.closest(\'fieldset\').remove()">Удалить</button></div>'
+function modeOf(p){
+ return p.storage?.mode||(p.drive?.startsWith('https://')?'google':p.drive?'local':'none')
+}
+function visibility(){
+ const visible=[...document.querySelectorAll('.archiveMode')].some(s=>s.value==='google')
+ $('googlePanel').hidden=!visible
+ $('driveCheck').hidden=!visible
+ if(!visible)$('resultDrive')?.remove()
+}
+function mountArchive(box,p){
+ box.innerHTML='<div class="row"><label>Способ хранения<select class="archiveMode"><option value="local">Локальная папка</option><option value="google">Google Drive API</option><option value="none">Не сохранять в архив</option></select></label><label style="flex:2" class="location"><span></span><input class="dest"></label><button class="choose">Выбрать папку…</button><button class="test">Проверить запись</button></div><div class="row"><span class="formats"><input type="checkbox" class="txt"> Сохранять TXT　<input type="checkbox" class="xml"> Сохранять XML</span><span><input type="checkbox" class="attachment"> Прикреплять TXT к странице Confluence</span></div><small class="outcome"></small>'
+ const q=s=>box.querySelector(s), mode=q('select'), path=q('.dest'), outcome=q('.outcome')
+ mode.value=modeOf(p)
+ const cache={local:'',google:'',none:''}
+ cache[mode.value]=p.drive||''
+ let lastMode=mode.value
+ q('.txt').checked=p.storage?.txt??true
+ q('.xml').checked=p.storage?.xml??true
+ q('.attachment').checked=p.storage?.attach??true
+ function update(){
+ const local=mode.value==='local',off=mode.value==='none'
+ cache[lastMode]=path.value||cache[lastMode]
+ path.value=cache[mode.value];lastMode=mode.value
+ q('.location').style.display=off?'none':'grid'
+ q('.location span').textContent=local?'Путь к папке архива':'Ссылка на папку Google Drive'
+ path.placeholder=local?'G:\\Мой диск\\Проекты':'https://drive.google.com/drive/folders/…'
+ q('.choose').hidden=q('.test').hidden=!local
+ q('.formats').hidden=off
+ outcome.textContent=off?'Внешние копии не создаются. Данные в очереди сохраняются.':local?'Подойдёт папка синхронизируемого диска. Вход в Google не требуется.':'Проверьте доступ в разделе Google Drive.'
+ visibility()
+ }
+ path.oninput=()=>{outcome.textContent='';cache[mode.value]=path.value}
+ mode.onchange=update;update()
+ q('.choose').onclick=async()=>{const found=await api('archive-folder');if(found.length&&mode.value==='local'){path.value=found[0];path.oninput()}}
+ q('.test').onclick=async()=>{
+ const target=path.value.trim()
+ if(!target)return note('Выберите папку')
+ outcome.textContent='Проверяю запись временного файла…'
+ try{const msg=await api('check-local',{path:target});if(path.value.trim()===target)outcome.textContent=msg}
+ catch(e){outcome.textContent=e.message}
+ }
+ box.read=()=>({drive:mode.value==='none'?'':path.value.trim(),storage:{mode:mode.value,txt:q('.txt').checked,xml:q('.xml').checked,attach:q('.attachment').checked}})
+}
+function add(p={name:'',drive:'',storage:{mode:'local'}}){
+ const el=document.createElement('fieldset')
+ el.innerHTML='<div class=row><label>Проект<input value="'+esc(p.name)+'"></label><label>Клиент и признаки проекта через запятую<input value="'+esc(p.aliases)+'"></label></div><div class=row><label>Родитель в Confluence · история и публикация<input value="'+esc(p.parent)+'"></label><button onclick="lookup(this)">Взять название</button><button class="removeProject">Удалить проект</button></div><div class="storageBox"></div>'
+ el.querySelector('.removeProject').onclick=()=>{el.remove();visibility()}
  projects.append(el)
+ mountArchive(el.querySelector('.storageBox'),p)
 }
 function config(){
- let c={projects:[...projects.children].map(el=>{let [name,aliases,parent,drive]=[...el.querySelectorAll('input')].map(i=>i.value.trim());return {name,aliases,parent,drive}})}
+ let c={projects:[...projects.children].map(el=>{let [name,aliases,parent]=[...el.querySelectorAll('input')].slice(0,3).map(i=>i.value.trim());return {name,aliases,parent,...el.querySelector('.storageBox').read()}})}
+ const common=$('commonArchive').read()
+ c.otherDrive=common.drive;c.otherStorage=common.storage
  fields.forEach(k=>c[k]=$(k).type=='checkbox'?$(k).checked:$(k).value.trim());return c
+}
+function publication(j){
+ const p=j.project==='Без проекта'?{drive:cfg.otherDrive,storage:cfg.otherStorage,parent:cfg.otherParent}:cfg.projects.find(x=>x.name===j.project)
+ if(!p)throw Error('Проверьте настройки проекта')
+ const files=[p.storage?.txt!==false?'TXT':'',p.storage?.xml!==false?'XML':''].filter(Boolean).join(' и ')
+ return [modeOf(p)==='none'?'Без внешнего архива':files+' → '+p.drive,p.storage?.attach===false?'Без вложения TXT':'Прикрепить TXT к странице','Опубликовать под '+p.parent+'?'].join('\n')
 }
 async function lookup(b){let a=b.closest('fieldset').querySelectorAll('input');a[0].value=await api('parent',{config:config(),parent:a[2].value})}
 async function checkService(btn,kind){
@@ -190,12 +243,12 @@ async function save(){
 function options(v){return '<option value="">Определить автоматически</option>'+[...cfg.projects,...(cfg.otherParent?[{name:'Без проекта'}]:[])].map(p=>'<option '+(p.name===v?'selected':'')+'>'+esc(p.name)+'</option>').join('')}
 async function load(init=false){
  let r=await api('state')
- mismatch.hidden=r.version==='0.8'
+ mismatch.hidden=r.version==='0.9'
  if(!mismatch.hidden){initialized=false;list.replaceChildren();settings.hidden=true;return}
  paintDrive(r.google,r.windows)
  scanInfo.textContent='Папки · '+r.schedule.message+(r.schedule.next?' · Следующая проверка '+new Date(r.schedule.next*1000).toLocaleString():'')
  items=r.jobs
- if(init){initialized=true;vault.hidden=!r.windows;if(r.warning)note(r.warning);cfg={provider:'newton',days:1,minutes:15,...r.config};fields.forEach(k=>$(k)[$(k).type=='checkbox'?'checked':'value']=cfg[k]||'');projects.replaceChildren();cfg.projects.forEach(add);pick.innerHTML=options('');secrets.forEach(k=>$(k).placeholder=r.keys.includes(k)?'Токен задан':'Введите токен');if(!cfg.projects.length)settings.hidden=false;switchProvider()}
+ if(init){initialized=true;vault.hidden=!r.windows;if(r.warning)note(r.warning);cfg={provider:'newton',days:1,minutes:15,...r.config};fields.forEach(k=>$(k)[$(k).type=='checkbox'?'checked':'value']=cfg[k]||'');projects.replaceChildren();mountArchive($('commonArchive'),{storage:cfg.otherStorage,drive:cfg.otherDrive});cfg.projects.forEach(add);visibility();pick.innerHTML=options('');secrets.forEach(k=>$(k).placeholder=r.keys.includes(k)?'Токен задан':'Введите токен');if(!cfg.projects.length)settings.hidden=false;switchProvider()}
  if(init||last!==JSON.stringify(items)){last=JSON.stringify(items);draw()}
 }
 media.onchange=async()=>{
@@ -267,7 +320,8 @@ function draw(){
  }
  if(j.hasText){
  const line=document.createElement('p')
- line.textContent='✓ Расшифровка сохранена локально'+(j.title?'   ·   ✓ XML готов':'')+(j.page?'   ·   ✓ Страница создана'+(j.attached?' · ✓ TXT прикреплён':' · Вложение не подтверждено'):j.status==='Черновик'?'   ·   Для сохранения в архив и Confluence нажмите «Опубликовать»':'')
+ line.textContent='✓ Расшифровка сохранена локально'+(j.title?'   ·   ✓ XML готов':'')+(j.page?'   ·   ✓ Страница создана'+(j.attached?' · ✓ TXT прикреплён':j.attachEnabled===false?' · Без вложения TXT':' · Вложение не подтверждено'):j.status==='Черновик'?'   ·   Для сохранения в архив и Confluence нажмите «Опубликовать»':'')
+ if(j.archived?.length)line.textContent+=' · В архиве '+j.archived.join(', ')
  line.style.color='#186247';el.append(line)
  }
  if(j.trace?.length){
@@ -286,10 +340,10 @@ function draw(){
  if(!j.page){
  let s=document.createElement('select'),d=document.createElement('input');s.className='route';s.innerHTML=options(prev[j.id]?.[0]||j.project);d.type='date';d.value=prev[j.id]?.[1]||j.date;bar.append(s,d)
  btn(j.hasText&&!j.title?'Продолжить с расшифровки':'Сформировать',async()=>{await api('draft',{id:j.id,project:s.value,date:d.value});await load()})
- if(j.title)btn('Опубликовать',async()=>{if(s.value!==j.project||d.value!==j.date)return note('Сначала сформируйте заново');if(confirm((j.route[1].drive?'Сохранить TXT и XML в '+j.route[1].drive+'. ':'')+'Опубликовать под '+j.route[1].parent+'?')){await api('publish',{id:j.id});await load()}})
+ if(j.title)btn('Опубликовать',async()=>{if(s.value!==j.project||d.value!==j.date)return note('Сначала сформируйте заново');if(confirm(publication(j))){await api('publish',{id:j.id});await load()}})
  }else btn('Страница '+j.page,()=>window.open(j.route[0]+'/pages/viewpage.action?pageId='+j.page,'_blank','noopener'))
  if(j.page&&j.hasText){
- if(!j.attached)btn('Прикрепить TXT',async()=>{if(confirm('Прикрепить полную расшифровку к странице «'+j.title+'»? Она станет доступна читателям страницы.')){await api('attach',{id:j.id});await load()}})
+ if(!j.attached&&j.attachEnabled!==false)btn('Прикрепить TXT',async()=>{if(confirm('Прикрепить полную расшифровку к странице «'+j.title+'»? Она станет доступна читателям страницы.')){await api('attach',{id:j.id});await load()}})
  btn('Определить проект заново',async()=>{if(confirm('Создать новый черновик из готового TXT? Старая страница останется без изменений.')){note(await api('redraft',{id:j.id}));filter.selectedIndex=0;await load()}})
  }
  if(j.hasText){btn('Расшифровка',()=>show(j,'text'));btn('Скачать TXT',()=>download(j,'text'))}
