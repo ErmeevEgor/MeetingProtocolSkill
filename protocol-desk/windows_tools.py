@@ -18,7 +18,7 @@ def protect(data, decrypt=False):
     finally:
         C.windll.kernel32.LocalFree(P(out.buf))
 
-def choose_folders():
+def choose_folders(multi=True):
     ole=C.windll.ole32
     def guid(s):return C.create_string_buffer(uuid.UUID(s).bytes_le)
     def check(hr):
@@ -34,8 +34,8 @@ def choose_folders():
         flags=U()
         check(method(dialog,10,P)(dialog,C.byref(flags)))
         # FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT | FOS_PATHMUSTEXIST
-        check(method(dialog,9,U)(dialog,flags.value|0x20|0x40|0x200|0x800))
-        check(method(dialog,17,C.c_wchar_p)(dialog,'Папки с записями • Ctrl или Shift для выбора нескольких'))
+        check(method(dialog,9,U)(dialog,flags.value|0x20|0x40|(0x200 if multi else 0)|0x800))
+        check(method(dialog,17,C.c_wchar_p)(dialog,'Папки с записями • Ctrl или Shift для выбора нескольких' if multi else 'Папка архива протоколов'))
         user=C.windll.user32
         user.GetForegroundWindow.restype=P
         hr=method(dialog,3,P)(dialog,user.GetForegroundWindow())
