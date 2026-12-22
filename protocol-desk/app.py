@@ -20,7 +20,7 @@ def write(p,s):
 db=DATA/'state.json'
 state=json.loads(read(db)) if db.exists() else dict(config=dict(projects=[],engine='diarize',model='llama',portal='https://ys.1bitai.ru'),jobs={})
 jobs=state['jobs']
-keys={k:os.getenv(k,'') for k in ('NEWTON_TOKEN','CONFLUENCE_TOKEN','GOOGLE_TOKEN')}
+keys={k:os.getenv(k,'') for k in ('NEWTON_TOKEN','BITAI_TOKEN','CONFLUENCE_TOKEN','GOOGLE_TOKEN')}
 lock=threading.RLock()
 pool=ThreadPoolExecutor(1)
 def save():
@@ -68,7 +68,7 @@ def detect_date(name):
 def decode_protocol(s):
     if isinstance(s,dict):obj=s
     else:
-        need(isinstance(s,str) and s.strip(),'Newton вернул пустой текст протокола')
+        need(isinstance(s,str) and s.strip(),'Модель вернула пустой текст протокола')
         s=re.sub(r'<think>.*?</think>','',s,flags=re.S|re.I)
         obj=None
         for match in list(re.finditer(r'\{',s))[:100]:
@@ -136,7 +136,39 @@ def audio(j,c,folder):
     rows=obj if isinstance(obj,list) else obj.get('segments',[])
     if not rows:return obj['text']
     return '\n'.join(f"{r.get('speaker','')} [{r.get('start',r.get('start_time',''))}]: {r['text']}" for r in rows)
+BIT_BASE='https://api.1bitai.ru/v1'
+def bit_request(path,key,body=None):
+    need(key,'Введите ключ БИТ.AI из cabinet.1bitai.ru')
+    try:
+        return api(BIT_BASE+path,{'Authorization':'Bearer '+key},body,timeout=25 if body is None else 600)
+    except HTTPError as e:
+        msg={400:'модель отклонила формат запроса или объём текста',401:'проверьте ключ БИТ.AI',402:'проверьте баланс',403:'проверьте разрешения ключа',404:'модель или адрес недоступны',413:'слишком большой объём текста',429:'проверьте лимиты модели и ключа'}.get(e.code,'сервис не выполнил запрос')
+        raise ValueError(f'БИТ.AI · HTTP {e.code} · {msg}') from None
+
+def bit_models(key):
+    data=bit_request('/models',key)
+    ids=sorted({v['id'].strip() for v in data.get('data',[]) if isinstance(v,dict) and isinstance(v.get('id'),str) and v['id'].strip()},key=str.casefold)
+    return need(ids,'БИТ.AI не вернула список моделей. Проверьте раздел «Лимит и модели».')
+
+def bit_chat(key,model,instruction,text):
+    need(model.strip(),'Выберите текстовую модель БИТ.AI')
+    reply=bit_request('/chat/completions',key,dict(model=model,stream=False,messages=[
+        dict(role='system',content=instruction),dict(role='user',content=text)]))
+    choice=need(reply.get('choices'),'БИТ.AI не вернула ответ модели')[0]
+    need(choice.get('finish_reason')!='length','БИТ.AI прервала ответ по лимиту длины. Выберите модель с большим контекстом.')
+    content=choice.get('message',{}).get('content')
+    if isinstance(content,list):
+        content=''.join(v.get('text','') for v in content if isinstance(v,dict) and v.get('type')=='text')
+    need(isinstance(content,str) and content.strip(),'Модель БИТ.AI вернула пустой ответ. Проверьте поддержку текстового чата.')
+    return re.sub(r'<think>.*?</think>','',content,flags=re.S|re.I).strip()
+
+def model_name(c):
+    if c.get('provider')=='bit':return 'БИТ.AI · '+c.get('bitModel','')
+    return 'Newton · '+c['model']
+
 def llm(c,prompt,text):
+    if c.get('provider')=='bit':
+        return bit_chat(token('BITAI_TOKEN'),c.get('bitModel',''),prompt,text)
     base=service(c,'bit-summarize')+'/api/v1/tasks'
     h=bearer('NEWTON_TOKEN')
     tid=api(base,h,dict(text=text,model=c['model'],system_prompt=prompt))['task_id']
@@ -240,7 +272,7 @@ def person(s):
 def norm(s):return ' '.join(s.casefold().replace('ё','е').split())
 def classify(j,c,text):
     cards=[dict(id=i,name=p['name'],context=p.get('aliases','')) for i,p in enumerate(c['projects'],1)]
-    phase(j,'Newton · определение проекта и участников · '+c['model'])
+    phase(j,'Определение проекта и участников · '+model_name(c))
     raw=llm(c,ROUTER,dump(dict(projects=cards,filename=j['name'],transcript=text)))
     obj=raw if isinstance(raw,dict) else {}
     if isinstance(raw,str):
@@ -248,7 +280,7 @@ def classify(j,c,text):
             try:v,_=json.JSONDecoder(strict=False).raw_decode(raw,m.start())
             except ValueError:continue
             if isinstance(v,dict) and 'id' in v:obj=v;break
-    need(str(obj.get('id','')).isdigit() and 0<=int(obj['id'])<=len(cards) and obj.get('confidence') in ('high','medium','low'),'Newton не вернул корректный выбор проекта. Выберите проект вручную или повторите определение.')
+    need(str(obj.get('id','')).isdigit() and 0<=int(obj['id'])<=len(cards) and obj.get('confidence') in ('high','medium','low'),'Модель не вернула корректный выбор проекта. Выберите проект вручную или повторите определение.')
     idx=int(obj['id'])
     quote=str(obj.get('evidence') or '').strip()[:300]
     certain=idx and obj['confidence']=='high' and len(quote)>=3 and norm(quote) in norm(j['name']+' '+text)
@@ -334,6 +366,7 @@ def run(j,c,action):
         s=read(d/'text.txt')
         change(j,hasText=True)
         phase(j,'Определение проекта')
+        if action!='publish':change(j,modelUsed=model_name(c))
         if not j.get('project'):
             name=classify(j,c,s) if c['projects'] else ''
             if not name and c.get('otherParent'):name=OTHER
@@ -354,9 +387,9 @@ def run(j,c,action):
         change(j,previous=len(prev))
         payload=dump(dict(project='' if p.get('fallback') else p['name'],date=j['date'],filename=j['name'],previous=prev,confirmed_attendees=j.get('members',[]),transcript=s))
         for attempt in range(2):
-            phase(j,'Newton · '+('повтор формирования JSON' if attempt else 'формирование протокола')+' · '+c['model'])
+            phase(j,('Повтор формирования JSON' if attempt else 'Формирование протокола')+' · '+model_name(c))
             instructions=prompt if not attempt else 'Только валидный JSON, без пояснений. Пустые таблицы передай как []. Не придумывай данные. '+prompt.split('Transport override:')[-1]
-            result=llm(c,instructions+' Укажи в people только присутствующих по именам из обращений, ответов и представлений. Используй confirmed_attendees и расшифровку. Фамилии и роли уточняй из previous только при однозначном соответствии. Никогда не ставь Speaker 01, Участник 3 и другие метки в ФИО. Если известно лишь имя, оставь только имя.',payload)
+            result=llm(c,instructions+' Отрази все содержательные темы, конкретные примеры, ограничения и проверенные результаты. Разделяй предложения, подтверждённые решения, факты и поручения. Сверяй каждый срок и ответственного с текущей расшифровкой. Укажи в people только присутствующих по именам из обращений, ответов и представлений. Используй confirmed_attendees и расшифровку. Фамилии и роли уточняй из previous только при однозначном соответствии. Никогда не ставь Speaker 01, Участник 3 и другие метки в ФИО. Если известно лишь имя, оставь только имя.',payload)
             phase(j,'Проверка ответа модели')
             try:
                 o=decode_protocol(result)
@@ -452,7 +485,7 @@ def ingest(stream,size,name,date='',project='',record='',*,watched=False):
         start(jobs[key],'new',{})
     return 'Добавлено в очередь'
 extensions={'.mp4','.mov','.mkv','.webm','.avi','.wav','.mp3','.m4a','.ogg'}
-VERSION='0.5'
+VERSION='0.6'
 OTHER='Без проекта'
 wake=threading.Event()
 schedule={'message':'Проверка отключена','next':0}
@@ -509,6 +542,10 @@ def watch():
             schedule.update(message='Проверка отключена',next=0)
             wake.wait()
             continue
+        if c.get('provider')=='bit' and not keys['BITAI_TOKEN']:
+            schedule.update(message='Ожидается ключ БИТ.AI',next=0)
+            wake.wait()
+            continue
         if not keys['NEWTON_TOKEN']:
             schedule.update(message='Ожидается токен Newton',next=0)
             wake.wait()
@@ -551,6 +588,10 @@ def persist(x):
     need(all(names) and len(names)==len(set(names)),'Укажите уникальные названия проектов')
     with lock:
         updated=credentials(x)
+        need(cfg.get('provider','newton') in ('newton','bit'),'Неизвестный сервис')
+        if cfg.get('provider')=='bit':
+            need(cfg.get('bitModel','').strip(),'Выберите модель БИТ.AI')
+            need(updated.get('BITAI_TOKEN'),'Введите ключ БИТ.AI')
         saved=dict(state,config=cfg)
         saved.pop('vault',None)
         if cfg.get('remember'):
@@ -637,6 +678,10 @@ class Handler(BaseHTTPRequestHandler):
                     persist(x)
                 elif self.path=='/redraft':msg=redraft(jobs[x['id']])
                 elif self.path=='/remove':msg=remove_job(x['id'])
+                elif self.path=='/models':msg=bit_models(credentials(x)['BITAI_TOKEN'])
+                elif self.path=='/probe':
+                    bit_chat(credentials(x)['BITAI_TOKEN'],x['model'],'Reply briefly.','Reply OK')
+                    msg='Модель ответила · '+x['model']
                 elif self.path=='/check':msg=diagnose(x)
                 elif self.path=='/folders':
                     need(os.name=='nt','Проводник доступен в Windows. Вставьте пути вручную.')
