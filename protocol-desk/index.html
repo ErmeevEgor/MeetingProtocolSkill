@@ -1,0 +1,88 @@
+<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Протоколы встреч</title>
+<style>
+*{box-sizing:border-box}body{max-width:1120px;margin:36px auto;padding:0 20px;background:#f4f6fa;color:#19273e;font:15px/1.5 system-ui}header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1,h2,h3{margin:5px 0 14px}h1{letter-spacing:-1px}small,label,p{color:#51617b}label{display:grid;gap:5px;font-size:13px;flex:1;min-width:175px}section,article,fieldset,dialog{background:white;border:1px solid #dfe5ec;border-radius:16px;padding:22px;margin:15px 0}fieldset{background:#fafbff}input,select,textarea,button{padding:10px 12px;border:1px solid #ccd5e2;border-radius:8px;font:inherit;color:inherit;background:white;max-width:100%;min-width:0}button{cursor:pointer;font-weight:600}button:hover{border-color:#5440ca;color:#5440ca}.primary{background:#5140bd;color:white;border:0}.primary:hover{color:white;background:#382c93}.row{margin:12px 0;align-items:end}b{color:#5741b8}dialog{margin:auto;max-width:92vw;width:950px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto}#flash{color:#953807;position:sticky;top:0;background:#fff2de;padding:8px;z-index:3}#flash:empty{display:none}article{overflow-wrap:anywhere}input[type=checkbox]{accent-color:#5140bd}table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #ddd;padding:7px;vertical-align:top}#preview{max-height:68vh;overflow:auto}#preview h1{font-size:20px}
+</style>
+<header><h1>Протоколы встреч</h1><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
+<div id="flash"></div>
+<section id="settings" hidden><h2>Подключения</h2><p>Токены действуют до закрытия приложения. Пустое поле сохраняет текущий токен.</p>
+<div class="row"><label>Портал Newton<input id="portal"></label><label>Токен Newton<input type=password id="NEWTON_TOKEN"></label>
+<label>Распознавание<select id="engine"><option value="diarize">Русский · по спикерам</option><option value="v3">Русский · v3</option><option value="parakeet">Parakeet</option><option value="stereo-v3">АТС · стерео</option></select></label>
+<label>Протокол<select id="model"><option value="llama">llama · локальная</option><option value="gpt4">gpt4 · облачная</option></select></label></div>
+<div class="row"><label>Confluence · базовый URL<input id="wiki" placeholder="https://company.atlassian.net/wiki"></label><label>Почта для Basic (пусто для PAT)<input id="email"></label><label>Токен Confluence<input id="CONFLUENCE_TOKEN" type=password></label><label>Google OAuth access token<input type=password id="GOOGLE_TOKEN"></label></div>
+<header><h2>Проекты</h2><button onclick="add()">+ Проект</button></header><div id="projects"></div>
+<h3>Автоматизация</h3><label>Локальные папки с записями, по одной в строке<textarea id="folders"></textarea></label>
+<p><input type=checkbox id="watch"> Проверять папки каждую минуту и отправлять все найденные записи в Newton</p>
+<p><input type=checkbox id="auto"> Автоматически сохранять и публиковать новые встречи с датой и выбранным проектом</p>
+<button class="primary" onclick="save()">Сохранить настройки</button></section>
+<section><h2>Добавить встречу</h2>
+<div class="row"><label>Видео, аудио или TXT<input type=file id="media"></label><label>Проект<select id="pick"></select></label><label>Дата встречи<input type=date id="day"></label></div>
+<div class="row"><label>Ссылка на запись для протокола, если есть<input id="record" placeholder="https://"></label><button class="primary" onclick="upload(this)">Обработать</button></div></section>
+<header><h2>Очередь</h2><select id="filter" onchange="draw()"><option>Все встречи</option><option>Без проекта</option><option>Черновики</option><option>Ошибки</option></select></header>
+<div id="list"></div>
+<dialog id="modal"><header><h2 id="caption"></h2><button onclick="modal.close()">Закрыть</button></header><div id="preview"></div></dialog>
+<script>
+const $=id=>document.getElementById(id),esc=v=>String(v||'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
+let cfg={},items=[],last='',timer
+function note(t){flash.textContent=t;clearTimeout(timer);timer=setTimeout(()=>flash.textContent='',6500)}
+window.onunhandledrejection=e=>note(e.reason.message)
+async function api(path,x={},headers={}){
+ const r=await fetch('/'+path,{method:'POST',headers:{'X-Desk':'NONCE_KEY',...headers},body:x instanceof File?x:JSON.stringify(x)})
+ if(!r.ok)throw Error(await r.json())
+ return ['text','xml'].includes(path)?r.text():r.json()
+}
+const fields=['wiki','email','portal','engine','model','folders','watch','auto'],secrets=['NEWTON_TOKEN','GOOGLE_TOKEN','CONFLUENCE_TOKEN']
+function add(p={}){
+ let el=document.createElement('fieldset')
+ el.innerHTML='<div class=row><label>Проект<input value="'+esc(p.name)+'"></label><label>Клиент и ключевые фразы через запятую<input value="'+esc(p.aliases)+'"></label></div><div class=row><label>Родитель в Confluence · ID или URL<input value="'+esc(p.parent)+'"></label><button onclick="lookup(this)">Взять название</button><label>Ссылка на папку Drive или путь<input value="'+esc(p.drive)+'"></label><button onclick="this.closest(\'fieldset\').remove()">Удалить</button></div>'
+ projects.append(el)
+}
+function config(){
+ let c={projects:[...projects.children].map(el=>{let [name,aliases,parent,drive]=[...el.querySelectorAll('input')].map(i=>i.value.trim());return {name,aliases,parent,drive}})}
+ fields.forEach(k=>c[k]=$(k).type=='checkbox'?$(k).checked:$(k).value.trim());return c
+}
+async function lookup(b){let a=b.closest('fieldset').querySelectorAll('input');a[0].value=await api('parent',{config:config(),parent:a[2].value})}
+async function save(){
+ let x={config:config()};secrets.forEach(k=>x[k]=$(k).value)
+ await api('save',x);secrets.forEach(k=>$(k).value='');await load(true);note('Настройки сохранены')
+}
+function options(v){return '<option value="">Определить автоматически</option>'+cfg.projects.map(p=>'<option '+(p.name===v?'selected':'')+'>'+esc(p.name)+'</option>').join('')}
+async function load(init=false){
+ let r=await api('state');items=r.jobs
+ if(init){cfg=r.config;fields.forEach(k=>$(k)[$(k).type=='checkbox'?'checked':'value']=cfg[k]||'');projects.replaceChildren();cfg.projects.forEach(add);pick.innerHTML=options('');secrets.forEach(k=>$(k).placeholder=r.keys.includes(k)?'Подключён токен':'Введите токен');if(!cfg.projects.length)settings.hidden=false}
+ if(init||last!==JSON.stringify(items)){last=JSON.stringify(items);draw()}
+}
+async function upload(b){
+ let f=media.files[0];if(!f)return note('Выберите файл')
+ b.disabled=true;try{note(await api('upload',f,{'X-Info':encodeURIComponent(JSON.stringify([f.name,day.value,pick.value,record.value.trim()]))}));await load()}finally{b.disabled=false}
+}
+function draw(){
+ let prev={};list.querySelectorAll('article').forEach(el=>{if(el.querySelector('select'))prev[el.id]=[el.querySelector('select').value,el.querySelector('input').value]})
+ list.replaceChildren()
+ items.forEach(j=>{
+ if(![true,!j.project,j.status==='Черновик',j.status==='Ошибка'][filter.selectedIndex])return
+ let el=document.createElement('article');el.id=j.id
+ el.innerHTML='<header><strong>'+esc(j.title||j.name)+'</strong><b>'+esc(j.status)+'</b></header><p>'+esc(j.project||'Без проекта')+' · '+esc(j.name)+(j.title?' · Прочитано протоколов: '+j.previous:'')+'</p>'
+ if(j.error)el.append(j.error)
+ let bar=document.createElement('div');bar.className='row';el.append(bar)
+ function btn(t,fn){let b=document.createElement('button');b.textContent=t;b.onclick=fn;bar.append(b)}
+ if(!j.busy){
+ if(!j.page){
+ let s=document.createElement('select'),d=document.createElement('input');s.innerHTML=options(prev[j.id]?.[0]||j.project);d.type='date';d.value=prev[j.id]?.[1]||j.date;bar.append(s,d)
+ btn('Сформировать',async()=>{await api('draft',{id:j.id,project:s.value,date:d.value});await load()})
+ if(j.title)btn('Опубликовать',async()=>{if(s.value!==j.project||d.value!==j.date)return note('Сначала сформируйте заново');if(confirm('Сохранить TXT и XML в '+j.route[1].drive+' и опубликовать под '+j.route[1].parent+'?')){await api('publish',{id:j.id});await load()}})
+ }else btn('Страница '+j.page,()=>window.open(j.route[0]+'/pages/viewpage.action?pageId='+j.page,'_blank','noopener'))
+ btn('Расшифровка',()=>show(j,'text'))
+ if(j.title){btn('Протокол',()=>show(j,'xml'));btn('Скачать XML',()=>download(j,'xml'));btn('Скачать TXT',()=>download(j,'text'))}
+ }
+ list.append(el)
+ })
+ if(!list.children.length)list.textContent='Здесь появятся встречи после загрузки.'
+}
+async function show(j,k){
+ let v=await api(k,{id:j.id});caption.textContent=k==='text'?'Расшифровка':j.title
+ if(k==='text'){let pre=document.createElement('pre');pre.textContent=v;preview.replaceChildren(pre)}else preview.innerHTML=v
+ modal.showModal()
+}
+async function download(j,k){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([await api(k,{id:j.id})]));a.download=j.file+(k==='text'?'.txt':'.xml');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+load(true);setInterval(()=>load(),3000)
+</script></html>
