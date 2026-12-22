@@ -151,6 +151,13 @@ function draw(){
  if(j.hasText){btn('Расшифровка',()=>show(j,'text'));btn('Скачать TXT',()=>download(j,'text'))}
  if(j.title){btn('Протокол',()=>show(j,'xml'));btn('Скачать XML',()=>download(j,'xml'))}
  }
+ if(!j.busy){
+ btn('Удалить из очереди',async()=>{
+ if(!confirm('Удалить «'+j.name+'» из очереди вместе с локальными копиями записи, TXT и XML? Исходное видео, архив и страницы Confluence сохранятся.'))return
+ note(await api('remove',{id:j.id}));media.value='';day.value='';record.value='';await load()
+ })
+ bar.lastChild.style.color='#ac3024'
+ }
  list.append(el)
  })
  tick();if(!list.children.length)list.textContent='Здесь появятся встречи после загрузки.'
