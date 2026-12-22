@@ -2,15 +2,17 @@
 <style>
 *{box-sizing:border-box}body{max-width:1120px;margin:36px auto;padding:0 20px;background:#f4f6fa;color:#19273e;font:15px/1.5 system-ui}header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1,h2,h3{margin:5px 0 14px}h1{letter-spacing:-1px}small,label,p{color:#51617b}label{display:grid;gap:5px;font-size:13px;flex:1;min-width:175px}section,article,fieldset,dialog{background:white;border:1px solid #dfe5ec;border-radius:16px;padding:22px;margin:15px 0}fieldset{background:#fafbff}input,select,textarea,button{padding:10px 12px;border:1px solid #ccd5e2;border-radius:8px;font:inherit;color:inherit;background:white;max-width:100%;min-width:0}button{cursor:pointer;font-weight:600}button:hover{border-color:#5440ca;color:#5440ca}.primary{background:#5140bd;color:white;border:0}.primary:hover{color:white;background:#382c93}.row{margin:12px 0;align-items:end}b{color:#5741b8}dialog{margin:auto;max-width:92vw;width:950px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto}#flash{color:#953807;position:sticky;top:0;background:#fff2de;padding:8px;z-index:3}#flash:empty{display:none}article{overflow-wrap:anywhere}input[type=checkbox]{accent-color:#5140bd}table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #ddd;padding:7px;vertical-align:top}#preview{max-height:68vh;overflow:auto}#preview h1{font-size:20px}
 </style>
-<header><h1>Протоколы встреч</h1><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
+<header><h1>Протоколы встреч</h1><span id="live">Подключение…</span><button onclick="shutdownApp()">Завершить работу</button><button onclick="settings.hidden=!settings.hidden">Настройки</button></header>
 <div id="flash"></div>
-<section id="settings" hidden><h2>Подключения</h2><p>Токены действуют до закрытия приложения. Пустое поле сохраняет текущий токен.</p>
+<section id="settings" hidden><h2>Подключения</h2><p>Пустое поле оставляет текущий токен. Проверка использует введённые данные без сохранения.</p>
 <div class="row"><label>Портал Newton<input id="portal"></label><label>Токен Newton<input type=password id="NEWTON_TOKEN"></label>
 <label>Распознавание<select id="engine"><option value="diarize">Русский · по спикерам</option><option value="v3">Русский · v3</option><option value="parakeet">Parakeet</option><option value="stereo-v3">АТС · стерео</option></select></label>
 <label>Протокол<select id="model"><option value="llama">llama · локальная</option><option value="gpt4">gpt4 · облачная</option></select></label></div>
 <div class="row"><label>Confluence · базовый URL<input id="wiki" placeholder="https://company.atlassian.net/wiki"></label><label>Почта для Basic (пусто для PAT)<input id="email"></label><label>Токен Confluence<input id="CONFLUENCE_TOKEN" type=password></label><label>Google OAuth access token<input type=password id="GOOGLE_TOKEN"></label></div>
+<div class="row"><button onclick="checkService(this,'Newton')">Проверить Newton</button><button onclick="checkService(this,'Confluence')">Проверить Confluence</button><button onclick="checkService(this,'Drive')">Проверить Google Drive</button></div><div id="checks"></div>
+<p id="vault"><input type=checkbox id="remember"> Запомнить токены в профиле Windows (DPAPI)</p>
 <header><h2>Проекты</h2><button onclick="add()">+ Проект</button></header><div id="projects"></div>
-<h3>Автоматизация</h3><label>Локальные папки с записями, по одной в строке<textarea id="folders"></textarea></label>
+<h3>Автоматизация</h3><label>Локальные папки с записями, по одной в строке<textarea rows="4" id="folders"></textarea></label><div class="row"><button onclick="browse(this)">Выбрать папки…</button><small>Ctrl или Shift для нескольких папок. Можно добавлять из разных мест.</small></div>
 <p><input type=checkbox id="watch"> Проверять папки каждую минуту и отправлять все найденные записи в Newton</p>
 <p><input type=checkbox id="auto"> Автоматически сохранять и публиковать новые встречи с датой и выбранным проектом</p>
 <button class="primary" onclick="save()">Сохранить настройки</button></section>
@@ -22,15 +24,30 @@
 <dialog id="modal"><header><h2 id="caption"></h2><button onclick="modal.close()">Закрыть</button></header><div id="preview"></div></dialog>
 <script>
 const $=id=>document.getElementById(id),esc=v=>String(v||'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
-let cfg={},items=[],last='',timer
+let auth='NONCE_KEY',stopped=false,offline=false,initialized=false;let cfg={},items=[],last='',timer
 function note(t){flash.textContent=t;clearTimeout(timer);timer=setTimeout(()=>flash.textContent='',6500)}
-window.onunhandledrejection=e=>note(e.reason.message)
+window.onunhandledrejection=e=>{e.preventDefault();if(!stopped)note(e.reason.message)}
 async function api(path,x={},headers={}){
- const r=await fetch('/'+path,{method:'POST',headers:{'X-Desk':'NONCE_KEY',...headers},body:x instanceof File?x:JSON.stringify(x)})
- if(!r.ok)throw Error(await r.json())
+ let r
+ const request=()=>fetch('/'+path,{method:'POST',headers:{'X-Desk':auth,...headers},body:x instanceof File?x:JSON.stringify(x)})
+ try{
+   r=await request()
+   if(r.status===403){
+     const home=await (await fetch('/',{cache:'no-store'})).text()
+     const m=home.match(/let auth='([A-Za-z0-9_-]+)'/)
+     if(!m)throw Error('restart')
+     auth=m[1];r=await request()
+   }
+ }catch(err){
+   offline=true
+   if(!stopped)live.style.color='#ad4122';if(!stopped)live.textContent='Нет связи · запустите Start.cmd'
+   throw Error('Нет связи с приложением. Запустите Start.cmd и повторите действие в этой вкладке.')
+ }
+ if(!stopped){offline=false;live.textContent='● Приложение работает';live.style.color='#267354'}
+ if(!r.ok)throw Error(r.status===403?'Обновите вкладку после перезапуска':await r.json())
  return ['text','xml'].includes(path)?r.text():r.json()
 }
-const fields=['wiki','email','portal','engine','model','folders','watch','auto'],secrets=['NEWTON_TOKEN','GOOGLE_TOKEN','CONFLUENCE_TOKEN']
+const fields=['wiki','email','portal','engine','model','folders','watch','auto','remember'],secrets=['NEWTON_TOKEN','GOOGLE_TOKEN','CONFLUENCE_TOKEN']
 function add(p={}){
  let el=document.createElement('fieldset')
  el.innerHTML='<div class=row><label>Проект<input value="'+esc(p.name)+'"></label><label>Клиент и ключевые фразы через запятую<input value="'+esc(p.aliases)+'"></label></div><div class=row><label>Родитель в Confluence · ID или URL<input value="'+esc(p.parent)+'"></label><button onclick="lookup(this)">Взять название</button><label>Ссылка на папку Drive или путь<input value="'+esc(p.drive)+'"></label><button onclick="this.closest(\'fieldset\').remove()">Удалить</button></div>'
@@ -41,14 +58,39 @@ function config(){
  fields.forEach(k=>c[k]=$(k).type=='checkbox'?$(k).checked:$(k).value.trim());return c
 }
 async function lookup(b){let a=b.closest('fieldset').querySelectorAll('input');a[0].value=await api('parent',{config:config(),parent:a[2].value})}
+async function checkService(btn,kind){
+ const id='result'+kind
+ let el=$(id)
+ if(!el){el=document.createElement('p');el.id=id;checks.append(el)}
+ btn.disabled=true;el.textContent=kind+' · проверяю…'
+ const x={config:config(),kind};secrets.forEach(k=>x[k]=$(k).value)
+ try{el.textContent=await api('check',x);el.style.color='#186247'}
+ catch(e){el.textContent=kind+' · '+e.message;el.style.color='#ad4122'}
+ finally{btn.disabled=false}
+}
+async function browse(btn){
+ btn.disabled=true
+ try{
+ const paths=await api('folders')
+ const all=[...folders.value.split(/\r?\n/),...paths].map(v=>v.trim()).filter(Boolean)
+ folders.value=[...new Map(all.map(v=>[v.toLowerCase(),v])).values()].join('\n')
+ }finally{btn.disabled=false}
+}
+async function shutdownApp(){
+ if(!confirm('Остановить приложение и проверку папок? Для запуска снова откройте Start.cmd.'))return
+ await api('quit');stopped=true
+ document.body.innerHTML='<section><h2>Приложение остановлено</h2>Можно закрыть эту вкладку.</section>'
+}
 async function save(){
+ if(!initialized)throw Error('Дождитесь загрузки настроек')
+
  let x={config:config()};secrets.forEach(k=>x[k]=$(k).value)
  await api('save',x);secrets.forEach(k=>$(k).value='');await load(true);note('Настройки сохранены')
 }
 function options(v){return '<option value="">Определить автоматически</option>'+cfg.projects.map(p=>'<option '+(p.name===v?'selected':'')+'>'+esc(p.name)+'</option>').join('')}
 async function load(init=false){
  let r=await api('state');items=r.jobs
- if(init){cfg=r.config;fields.forEach(k=>$(k)[$(k).type=='checkbox'?'checked':'value']=cfg[k]||'');projects.replaceChildren();cfg.projects.forEach(add);pick.innerHTML=options('');secrets.forEach(k=>$(k).placeholder=r.keys.includes(k)?'Подключён токен':'Введите токен');if(!cfg.projects.length)settings.hidden=false}
+ if(init){initialized=true;vault.hidden=!r.windows;if(r.warning)note(r.warning);cfg=r.config;fields.forEach(k=>$(k)[$(k).type=='checkbox'?'checked':'value']=cfg[k]||'');projects.replaceChildren();cfg.projects.forEach(add);pick.innerHTML=options('');secrets.forEach(k=>$(k).placeholder=r.keys.includes(k)?'Токен задан':'Введите токен');if(!cfg.projects.length)settings.hidden=false}
  if(init||last!==JSON.stringify(items)){last=JSON.stringify(items);draw()}
 }
 async function upload(b){
@@ -84,5 +126,6 @@ async function show(j,k){
  modal.showModal()
 }
 async function download(j,k){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([await api(k,{id:j.id})]));a.download=j.file+(k==='text'?'.txt':'.xml');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
-load(true);setInterval(()=>load(),3000)
+async function refresh(){if(stopped)return;try{await load(!initialized)}catch(e){if(!offline)note(e.message)}finally{if(!stopped)setTimeout(refresh,3000)}}
+refresh()
 </script></html>
