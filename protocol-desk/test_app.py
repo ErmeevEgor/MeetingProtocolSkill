@@ -63,3 +63,21 @@ class Settings(unittest.TestCase):
     def test_windows_only(self):
         if os.name!='nt':self.skipTest('Windows DPAPI')
         self.assertEqual(app.protect(app.protect(b'example'),True),b'example')
+
+class Recovery(unittest.TestCase):
+    def test_dates(self):
+        for name in ['Встреча в Телемосте 22.12.26 14-03-27 — запись.webm','video_2026-12-22_14.mp4','Встреча_22_12_2026.mov']:
+            self.assertEqual(app.detect_date(name),'2026-12-22')
+        self.assertFalse(app.detect_date('31.02.26.mp4'))
+    def test_resume(self):
+        reply=dict(client='Тест',topic='Тест протокола',meeting='',people=[],context=['цель','','',''],summary=['итог'],blocks=[['a','b','c','d']],facts=[],decisions=[],issues=[],tasks=[])
+        d=app.DATA/'reuse'
+        d.mkdir(exist_ok=True)
+        app.write(d/'text.txt','готовый текст')
+        j=dict(id='reuse',project='A',date='2026-12-22',name='a.webm',ext='.webm')
+        with patch.object(app,'audio') as audio,patch.object(app,'llm',side_effect=['','Ответ модели: '+app.dump(reply)]) as gen:
+            app.run(j,dict(projects=[dict(name='A')],model='llama'),'draft')
+            self.assertEqual(j['status'],'Черновик',j)
+            self.assertEqual(gen.call_count,2)
+            audio.assert_not_called()
+            self.assertTrue(j['hasText'])
