@@ -45,3 +45,21 @@ class Flow(unittest.TestCase):
     def test_drive(self):
         with patch.dict(app.keys,GOOGLE_TOKEN='fake'), patch.object(app,'api',side_effect=[dict(files=[]),dict(id='abc')]):
             self.assertIn('/abc/view',app.archive('https://drive.google.com/drive/folders/123','test.txt','text'))
+
+class Settings(unittest.TestCase):
+    def test_connections(self):
+        params=dict(config=dict(portal='https://ys.1bitai.ru/',wiki='https://wiki.example.org',projects=[]),
+                    NEWTON_TOKEN='export NEWTON_TOKEN=test',CONFLUENCE_TOKEN='fake')
+        with patch.object(app,'api',return_value={'email':'example','username':'test'}) as get:
+            self.assertIn('Newton',app.diagnose(dict(params,kind='Newton')))
+            get.assert_called_with('https://bit-auth.1bitai.ru/me',{'token':'test'},timeout=15)
+            self.assertIn('Confluence',app.diagnose(dict(params,kind='Confluence')))
+    def test_no_loss_on_failed_save(self):
+        old=app.state['config']
+        with patch.object(app,'write',side_effect=OSError('denied')):
+            with self.assertRaises(OSError):
+                app.persist(dict(config=dict(projects=[])))
+        self.assertIs(app.state['config'],old)
+    def test_windows_only(self):
+        if os.name!='nt':self.skipTest('Windows DPAPI')
+        self.assertEqual(app.protect(app.protect(b'example'),True),b'example')
