@@ -1,0 +1,6 @@
+runtime/
+runtime.zip
+ffmpeg.exe
+ffmpeg.tmp
+__pycache__/
+skill/
