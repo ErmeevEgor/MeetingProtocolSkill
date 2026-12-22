@@ -23,7 +23,7 @@ class Flow(unittest.TestCase):
             if 'expand=space' in path:return dict(space={'key':'TEST'})
             if 'child/page' in path:return dict(results=[dict(title='Протокол 1',version=dict(when='2026'),body=dict(storage=dict(value='Клиент')))])
             return dict(results=[])
-        with patch.object(app,'wiki',wiki),patch.object(app,'llm',side_effect=[dict(id=1,confidence='high',evidence='Север',reason='Клиент'),reply]) as llm:
+        with patch.object(app,'wiki',wiki),patch.object(app,'llm',side_effect=[dict(id=1,confidence='high',evidence='Север',reason='Клиент'),reply,dict(fills=[])]) as llm:
             b='Встреча Север'.encode()
             app.ingest(io.BytesIO(b),len(b),'тест 22.12.26.txt')
             app.pool.submit(lambda:None).result(timeout=5)
@@ -77,10 +77,10 @@ class Recovery(unittest.TestCase):
         d.mkdir(exist_ok=True)
         app.write(d/'text.txt','готовый текст')
         j=dict(id='reuse',project='A',date='2026-12-22',name='a.webm',ext='.webm')
-        with patch.object(app,'audio') as audio,patch.object(app,'llm',side_effect=['','Ответ модели: '+app.dump(reply)]) as gen:
+        with patch.object(app,'audio') as audio,patch.object(app,'llm',side_effect=['','Ответ модели: '+app.dump(reply),dict(fills=[])]) as gen:
             app.run(j,dict(projects=[dict(name='A')],model='llama'),'draft')
             self.assertEqual(j['status'],'Черновик',j)
-            self.assertEqual(gen.call_count,2)
+            self.assertEqual(gen.call_count,3)
             audio.assert_not_called()
             self.assertTrue(j['hasText'])
 
@@ -140,7 +140,7 @@ class Automation(unittest.TestCase):
         j=dict(id='fallback',date='2026-12-22',name='a.webm',ext='.webm')
         reply=dict(client='',topic='План работы',meeting='',people=[],context=['цель','','',''],summary=['итог'],blocks=[['a','b','c','d']],facts=[],decisions=[],issues=[],tasks=[])
         cfg=dict(projects=[],model='llama',auto=True,otherParent='919',wiki='https://example.org')
-        with patch.object(app,'llm',return_value=reply),patch.object(app,'history') as history,patch.object(app,'wiki',side_effect=[{'space':{'key':'A'}},{'results':[]},{'id':'10'},dict(title='Протокол от 22.12.2026. План работы',ancestors=[dict(id='919')]),{'results':[]}]) as wiki,patch.object(app,'wiki_headers',return_value={}),patch.object(app,'api',return_value={'results':[{'title':'transcript-fallback.txt'}]}) as upload:
+        with patch.object(app,'llm',side_effect=[reply,dict(fills=[])]),patch.object(app,'history') as history,patch.object(app,'wiki',side_effect=[{'space':{'key':'A'}},{'results':[]},{'id':'10'},dict(title='Протокол от 22.12.2026. План работы',ancestors=[dict(id='919')]),{'results':[]}]) as wiki,patch.object(app,'wiki_headers',return_value={}),patch.object(app,'api',return_value={'results':[{'title':'transcript-fallback.txt'}]}) as upload:
             app.run(j,cfg,'new')
             self.assertEqual(j['status'],'Опубликовано',j)
             self.assertTrue(j['attached'])
@@ -192,3 +192,32 @@ class BitAI(unittest.TestCase):
         with patch.dict(app.keys,BITAI_TOKEN='',NEWTON_TOKEN='speech'),patch.object(app,'api') as request:
             with self.assertRaises(ValueError):app.llm(dict(provider='bit',bitModel='test'),'a','b')
             request.assert_not_called()
+
+class Review(unittest.TestCase):
+    def test_second_pass(self):
+        c=dict(model='llama',projects=[dict(name='РоялФуд',aliases='ДиМакс, 3PL, Наталья Грецкова')])
+        src='Проверить выгрузку из Tripel в DMAX. В базе Димакси.'
+        j=dict(name='meeting.webm')
+        no=dict(id=0,confidence='low',reason='нет')
+        yes=dict(id=1,confidence='high',evidence='из Tripel в DMAX',reason='Два признака')
+        with patch.object(app,'llm',side_effect=[no,yes]) as request:
+            self.assertEqual(app.classify(j,c,src),'РоялФуд')
+            self.assertEqual(request.call_count,2)
+            self.assertIn('DMAX',j['tags'])
+            self.assertIn('3PL → Tripel',j['matches'][0])
+        with patch.object(app,'llm',return_value=no):
+            self.assertFalse(app.classify(j,c,src))
+            self.assertTrue(j['uncertain'])
+    def test_review(self):
+        o=dict(client='',meeting='',context=['','','',''],summary=['Обсудили'],people=[['','','Наталья'],['','','Виктор']],issues=[['Риск','Обмен','']],tasks=[['Проверить обмен','','','']],blocks=[['Обмен','Вопрос','Итог','Статус']],facts=[],decisions=[])
+        j=dict(date='2026-12-22')
+        prev=['Название клиента: | ООО «ДиМакс Про»\nСторона | Должность | ФИО\nЗаказчик | Руководитель проекта | Наталья Грецкова']
+        fills=[dict(key=k,value=v,quote='Проверить обмен') for k,v in [('tasks.0.1','Проверен обмен'),('issues.0.2','Проверить обмен'),('tasks.0.2','31.12.2026')]]
+        with patch.object(app,'llm',return_value=dict(fills=fills)):
+            app.verify_cells(j,dict(model='llama'),o,'Проверить обмен',prev)
+        self.assertEqual(o['people'][0],['Заказчик','Руководитель проекта','Наталья Грецкова'])
+        self.assertEqual(o['people'][1][0],app.UNKNOWN)
+        self.assertEqual(o['tasks'][0][1],'Проверен обмен')
+        self.assertEqual(o['tasks'][0][2],app.UNKNOWN)
+        self.assertEqual(o['issues'][0][2],'Проверить обмен')
+        self.assertTrue(all(r[i].strip() for _,r,i in app.slots(o)))
